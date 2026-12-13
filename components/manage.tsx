@@ -1,5 +1,6 @@
 import Form from "./form";
-import { Row, all, money } from "@/lib/db";
+import { Row, all, money, statusLabel, unitLabel } from "@/lib/db";
+
 export function Field({
   name,
   label,
@@ -10,16 +11,22 @@ export function Field({
   name: string;
   label: string;
   type?: string;
-  value?: string | number;
+  value?: string | number | null;
   required?: boolean;
 }) {
   return (
     <label>
       {label}
-      <input type={type} name={name} defaultValue={value} required={required} />
+      <input
+        type={type}
+        name={name}
+        defaultValue={value ?? undefined}
+        required={required}
+      />
     </label>
   );
 }
+
 export function Select({
   name,
   label,
@@ -29,12 +36,12 @@ export function Select({
   name: string;
   label: string;
   options: (string | [string | number, string | number])[];
-  value?: string | number;
+  value?: string | number | null;
 }) {
   return (
     <label>
       {label}
-      <select name={name} defaultValue={value}>
+      <select name={name} defaultValue={value ?? undefined}>
         {options.map((o) => {
           const [k, v] = Array.isArray(o) ? o : [o, o];
           return (
@@ -47,7 +54,15 @@ export function Select({
     </label>
   );
 }
-export function Property({ p, u }: { p?: Row; u: Row }) {
+
+export async function Property({ p, u }: { p?: Row; u: Row }) {
+  const isAdmin = String(u.role).toLowerCase() === "admin";
+  const ownerCandidates = isAdmin
+    ? await all(
+        "SELECT id, name FROM users WHERE role IN ('admin','pemilik') ORDER BY id",
+      )
+    : [];
+
   return (
     <Form
       op="property"
@@ -62,15 +77,27 @@ export function Property({ p, u }: { p?: Row; u: Row }) {
         value={p?.kind}
       />
       <Field
-        name="location"
+        name="address"
         label="Alamat"
-        value={p?.location}
+        value={p?.address}
         required={false}
       />
       <Field
-        name="contact"
-        label="Kontak dan instruksi transfer"
-        value={p?.contact}
+        name="description"
+        label="Deskripsi"
+        value={p?.description}
+        required={false}
+      />
+      <Field
+        name="contact_whatsapp"
+        label="Kontak WhatsApp"
+        value={p?.contact_whatsapp}
+        required={false}
+      />
+      <Field
+        name="bank_info"
+        label="Rekening transfer"
+        value={p?.bank_info}
         required={false}
       />
       <Field
@@ -82,18 +109,19 @@ export function Property({ p, u }: { p?: Row; u: Row }) {
         name="reminder"
         label="Ingatkan akhir kontrak (hari)"
         type="number"
-        value={p?.reminder ?? 30}
+        value={p?.reminder_days ?? 30}
       />
-      {u.role === "Admin" && (
+      {isAdmin && (
         <Select
           label="Pemilik"
           name="owner"
-          value={p?.owner || 0}
+          value={p?.owner_id || 0}
           options={[
             [0, "Belum ditugaskan"],
-            ...all(
-              "SELECT id,name FROM users WHERE role IN ('Admin','Pemilik')",
-            ).map((r) => [r.id, r.name] as [number | string, number | string]),
+            ...ownerCandidates.map(
+              (r) =>
+                [Number(r.id), String(r.name)] as [number, string],
+            ),
           ]}
         />
       )}
@@ -101,28 +129,34 @@ export function Property({ p, u }: { p?: Row; u: Row }) {
         <input
           type="checkbox"
           name="published"
-          defaultChecked={!!p?.published}
+          defaultChecked={!!p?.is_published}
         />
         Tampilkan dalam katalog
       </label>
     </Form>
   );
 }
-export function Manage({ props, u }: { props: Row[]; u: Row }) {
+
+export async function Manage({ props, u }: { props: Row[]; u: Row }) {
   return (
     <>
       <details>
         <summary>Tambah properti</summary>
         <Property u={u} />
       </details>
-      {props.map((p) => {
-        const types = all("SELECT * FROM types WHERE pid=?", p.id);
-        const v = { pid: p.id, tab: "properti" };
+      {await Promise.all(
+        props.map(async (p) => {
+          const pid = Number(p.id);
+          const typeRows = await all(
+            "SELECT * FROM room_types WHERE property_id=? ORDER BY id",
+            pid,
+          );
+          const v = { pid, tab: "properti" };
         return (
-          <section className="panel" key={p.id}>
+          <section className="panel" key={pid}>
             <h2>{p.name}</h2>
             <p>
-              {p.kind} · {p.published ? "Dipublikasikan" : "Diarsipkan"}
+              {p.kind} · {p.is_published ? "Dipublikasikan" : "Diarsipkan"}
             </p>
             <details>
               <summary>Profil dan publikasi</summary>
@@ -140,7 +174,7 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                 <Field name="alt" label="Deskripsi foto" />
               </Form>
             </details>
-            {[...types, undefined].map((t) => (
+            {[...typeRows, undefined].map((t) => (
               <details key={t?.id || 0}>
                 <summary>{t ? "Ubah " + t.name : "Tambah tipe kamar"}</summary>
                 <Form
@@ -152,7 +186,7 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                   <Field
                     name="size"
                     label="Ukuran dan fasilitas khusus"
-                    value={t?.size}
+                    value={t?.size_info}
                   />
                   <Field
                     name="price"
@@ -163,26 +197,56 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                   <Select
                     name="unit"
                     label="Satuan"
-                    options={["tahun", "malam"]}
-                    value={t?.unit}
+                    options={[
+                      ["tahunan", "tahun"],
+                      ["bulanan", "bulan"],
+                      ["harian", "malam"],
+                    ]}
+                    value={t?.billing_unit || "tahunan"}
                   />
                 </Form>
               </details>
             ))}
-            {types.map((t) => {
-              const rooms = all(
-                "SELECT * FROM rooms WHERE tid=? ORDER BY num",
-                t.id,
-              );
-              const fields = { ...v, tid: t.id };
+            {await Promise.all(
+              typeRows.map(async (t) => {
+                const [roomRows, maintRows, promoRows] = await Promise.all([
+                  all(
+                    "SELECT * FROM rooms WHERE property_id=? AND room_type=? ORDER BY room_number",
+                    pid,
+                    String(t.name),
+                  ),
+                  all(
+                    `SELECT m.id, m.start_date, m.end_date, r.room_number
+                     FROM room_maintenance m
+                     JOIN rooms r ON r.id = m.room_id
+                     WHERE r.property_id=? AND r.room_type=?
+                     ORDER BY m.id`,
+                    pid,
+                    String(t.name),
+                  ),
+                  all(
+                    "SELECT * FROM promos WHERE property_id=? AND room_type=? ORDER BY id",
+                    pid,
+                    String(t.name),
+                  ),
+                ]);
+                const fields = { ...v, tid: Number(t.id) };
               return (
                 <div key={t.id}>
                   <h3>{t.name}</h3>
                   <details>
-                    <summary>Unit kamar ({rooms.length})</summary>
+                    <summary>Unit kamar ({roomRows.length})</summary>
                     <p>
-                      {rooms
-                        .map((r) => r.num + (r.repair ? " (perbaikan)" : ""))
+                      {roomRows
+                        .map(
+                          (r) =>
+                            r.room_number +
+                            (r.status === "perbaikan"
+                              ? " (perbaikan)"
+                              : r.status === "dihuni"
+                                ? " (dihuni)"
+                                : ""),
+                        )
                         .join(" · ")}
                     </p>
                     <Form op="room" values={fields} label="Simpan unit">
@@ -195,12 +259,9 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                   </details>
                   <details>
                     <summary>Jadwal perbaikan</summary>
-                    {all(
-                      "SELECT m.*,r.num FROM maintenance m JOIN rooms r ON r.id=m.rid WHERE r.tid=?",
-                      t.id,
-                    ).map((m) => (
+                    {maintRows.map((m) => (
                       <p key={m.id}>
-                        {m.num} · {m.start} — {m.end}
+                        {m.room_number} · {m.start_date} — {m.end_date}
                       </p>
                     ))}
                     <Form
@@ -211,7 +272,13 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                       <Select
                         name="rid"
                         label="Kamar"
-                        options={rooms.map((r) => [r.id, r.num])}
+                        options={roomRows.map(
+                          (r) =>
+                            [Number(r.id), String(r.room_number)] as [
+                              number,
+                              string,
+                            ],
+                        )}
                       />
                       <Field name="start" label="Mulai" type="date" />
                       <Field name="end" label="Siap kembali" type="date" />
@@ -219,9 +286,9 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                   </details>
                   <details>
                     <summary>Promosi kamar</summary>
-                    {all("SELECT * FROM promos WHERE tid=?", t.id).map((d) => (
+                    {promoRows.map((d) => (
                       <p key={d.id}>
-                        {d.value} {d.kind} · {d.start} — {d.end}
+                        {d.value} {d.kind} · {d.start_date} — {d.end_date}
                       </p>
                     ))}
                     <Form op="promo" values={fields} label="Tambah promosi">
@@ -231,7 +298,11 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                         options={["persen", "rupiah"]}
                       />
                       <Field name="value" label="Nilai" type="number" />
-                      <Field name="start" label="Berlaku mulai" type="date" />
+                      <Field
+                        name="start"
+                        label="Berlaku mulai"
+                        type="date"
+                      />
                       <Field name="end" label="Berlaku hingga" type="date" />
                     </Form>
                   </details>
@@ -246,50 +317,81 @@ export function Manage({ props, u }: { props: Row[]; u: Row }) {
                       <Select
                         name="rid"
                         label="Kamar"
-                        options={rooms.map((r) => [r.id, r.num])}
+                        options={roomRows.map(
+                          (r) =>
+                            [Number(r.id), String(r.room_number)] as [
+                              number,
+                              string,
+                            ],
+                        )}
                       />
-                      <Field name="start" label="Awal kontrak" type="date" />
+                      <Field
+                        name="start"
+                        label="Awal kontrak"
+                        type="date"
+                      />
                       <Field name="end" label="Akhir kontrak" type="date" />
                     </Form>
                   </details>
                 </div>
               );
-            })}
+              }),
+            )}
           </section>
-        );
-      })}
+          );
+        }),
+      )}
     </>
   );
 }
-export function Booking({ b, staff }: { b: Row; staff: boolean }) {
-  const v = { bid: b.id, pid: b.pid, tab: "pesanan" };
-  const waiting = b.status === "Menunggu pembayaran",
-    review = b.status === "Menunggu verifikasi";
+
+export async function Booking({ b, staff }: { b: Row; staff: boolean }) {
+  const bid = String(b.id);
+  const dbId = Number(b.db_id);
+  const v = { bid, pid: Number(b.pid), tab: "pesanan" };
+  const status = String(b.status);
+  const statusText = statusLabel(status);
+  const waiting = status === "menunggu_bayar",
+    review = status === "menunggu_verifikasi";
+
+  const [guestRows, historyRows] = await Promise.all([
+    staff && (status === "checkin" || status === "checkout")
+      ? all("SELECT * FROM guest_logs WHERE booking_id=? ORDER BY id", dbId)
+      : Promise.resolve([]),
+    all("SELECT * FROM booking_history WHERE booking_id=? ORDER BY id", dbId),
+  ]);
+  const transferInfo = [b.contact_whatsapp, b.bank_info]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <details className="order">
       <summary>
         <span>
-          {b.id} · {b.property} / {b.num}
+          {b.id} · {b.property} / {b.room_number}
         </span>
-        <b>{b.status}</b>
+        <b>{statusText}</b>
       </summary>
       <p>
-        {b.resident} · {b.start} hingga {b.end}
+        {b.resident_name} · {b.start_date} hingga {b.end_date}
       </p>
       <p>
-        Harga {money(b.base)} · Diskon {money(b.discount)} · Total{" "}
-        <strong>{money(b.total)}</strong>
+        Harga {money(b.base_price)} · Diskon {money(b.discount_amount)} · Total{" "}
+        <strong>{money(b.total_price)}</strong>
       </p>
       {waiting && (
         <p>
           Tenggat bayar{" "}
-          {new Date(Number(b.deadline)).toLocaleString("id-ID", {
+          {new Date(Number(b.payment_deadline)).toLocaleString("id-ID", {
             timeZone: "Asia/Jakarta",
           })}{" "}
-          WIB. {b.contact || "Hubungi pengelola untuk instruksi transfer."}
+          WIB. {transferInfo || "Hubungi pengelola untuk instruksi transfer."}
         </p>
       )}
-      {b.mime && <a href={"/api/bukti/" + b.id}>Unduh bukti pembayaran</a>}
+      {waiting && b.rejection_reason && (
+        <p>Catatan penolakan: {b.rejection_reason}</p>
+      )}
+      {b.proof_mime && <a href={"/api/bukti/" + b.id}>Unduh bukti pembayaran</a>}
       {waiting && !staff && (
         <Form op="proof" values={v} label="Kirim bukti">
           <label>
@@ -317,23 +419,24 @@ export function Booking({ b, staff }: { b: Row; staff: boolean }) {
           </Form>
         </>
       )}
-      {staff && b.status === "Terkonfirmasi" && (
+      {staff && status === "lunas" && (
         <Form op="in" values={v} label="Check-in penghuni" />
       )}
-      {staff && b.status === "Dihuni" && (
+      {staff && status === "checkin" && (
         <>
           <Form op="guest" values={v} label="Catat kunjungan">
             <Field name="name" label="Nama tamu" />
           </Form>
-          {all("SELECT * FROM guests WHERE bid=?", b.id).map((g) => (
+          {guestRows.map((g) => (
             <div key={g.id}>
               <p>
-                {g.name} · {g.arrival} · {g.departure || "Masih berkunjung"}
+                {g.guest_name} · {g.check_in_time} ·{" "}
+                {g.check_out_time || "Masih berkunjung"}
               </p>
-              {!g.departure && (
+              {!g.check_out_time && (
                 <Form
                   op="leave"
-                  values={{ ...v, gid: g.id }}
+                  values={{ ...v, gid: Number(g.id) }}
                   label="Catat tamu keluar"
                 />
               )}
@@ -347,12 +450,12 @@ export function Booking({ b, staff }: { b: Row; staff: boolean }) {
           </Form>
         </>
       )}
-      {(waiting || review || (staff && b.status === "Terkonfirmasi")) && (
+      {(waiting || review || (staff && status === "lunas")) && (
         <details>
           <summary>Batalkan pesanan</summary>
           <Form op="cancel" values={v} label="Konfirmasi pembatalan">
             <Field name="reason" label="Alasan dan keputusan pengembalian" />
-            {b.paid && (
+            {b.paid_date && (
               <Field
                 name="refund"
                 label="Dana sudah dikembalikan (Rp)"
@@ -363,25 +466,27 @@ export function Booking({ b, staff }: { b: Row; staff: boolean }) {
           </Form>
         </details>
       )}
-      {all("SELECT * FROM snapshots WHERE bid=?", b.id).map((s) => (
-        <p key={s.bid}>
-          {s.typename} · Tarif disepakati {money(s.rate)} / {s.unit}
+      {b.type_snapshot && (
+        <p>
+          {b.type_snapshot} · Tarif disepakati {money(b.rate_snapshot)} /{" "}
+          {unitLabel(String(b.unit_snapshot))}
         </p>
-      ))}
-      {staff && b.status === "Selesai" && (
+      )}
+      {staff && status === "checkout" && (
         <details>
           <summary>Buku tamu</summary>
-          {all("SELECT * FROM guests WHERE bid=?", b.id).map((g) => (
+          {guestRows.map((g) => (
             <p key={g.id}>
-              {g.name} · Masuk {g.arrival} · Keluar {g.departure}
+              {g.guest_name} · Masuk {g.check_in_time} · Keluar{" "}
+              {g.check_out_time}
             </p>
           ))}
         </details>
       )}
       <h3>Riwayat</h3>
-      {all("SELECT * FROM history WHERE bid=? ORDER BY id", b.id).map((h) => (
+      {historyRows.map((h) => (
         <p key={h.id}>
-          {String(h.at).slice(0, 10)} · {h.event}
+          {String(h.created_at).slice(0, 10)} · {h.event}
         </p>
       ))}
     </details>

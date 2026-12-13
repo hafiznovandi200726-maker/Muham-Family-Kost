@@ -1,10 +1,9 @@
 import { chromium } from "playwright-core";
-import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createClient } from "@libsql/client";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { randomBytes, scryptSync } from "node:crypto";
+import { createHash, randomBytes, scryptSync } from "node:crypto";
 import assert from "node:assert/strict";
 
 const kandidat = [
@@ -22,9 +21,12 @@ if (!browserPath)
   throw new Error(
     "Browser tidak ditemukan. Isi BROWSER_PATH dengan lokasi Chrome atau Edge.",
   );
-const dir = mkdtempSync(path.join(tmpdir(), "kos-verify-"));
+
+const dataDir = path.resolve(process.env.MITRA_DATA_DIR || "./data");
+mkdirSync(dataDir, { recursive: true });
 const port = Number(process.env.TEST_PORT || 4317),
   base = "http://127.0.0.1:" + port;
+
 const server = spawn(
   process.execPath,
   [
@@ -36,11 +38,19 @@ const server = spawn(
     "127.0.0.1",
   ],
   {
-    env: { ...process.env, MITRA_DATA_DIR: dir },
+    env: { ...process.env, MITRA_DATA_DIR: dataDir },
     stdio: "inherit",
     windowsHide: true,
   },
 );
+
+const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+const authToken = process.env.TURSO_AUTH_TOKEN?.trim();
+const db = createClient({
+  url: tursoUrl || `file:${path.join(dataDir, "muham-kost.db")}`,
+  ...(authToken ? { authToken } : {}),
+});
+
 let browser;
 try {
   for (let i = 0; i < 60; i++) {
@@ -49,31 +59,50 @@ try {
     } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
-  const db = new DatabaseSync(path.join(dir, "mitra.sqlite"));
+
   const pass = randomBytes(12).toString("hex");
   const salt = randomBytes(16).toString("hex"),
     hash = salt + "." + scryptSync(pass, salt, 64).toString("hex");
-  for (const role of ["Customer", "Admin", "Pemilik"])
-    db.prepare("INSERT INTO users(name,email,hash,role) VALUES(?,?,?,?)").run(
-      role,
-      role + "@test.example",
-      hash,
-      role,
-    );
-  db.exec(
-    "UPDATE users SET email=lower(email); UPDATE rooms SET repair=1 WHERE id>22; INSERT INTO promos(tid,kind,value,start,end) VALUES(1,'persen',10,'2000-01-01','2099-01-01')",
+  const recovery = createHash("sha256").update("verify-code").digest("hex");
+  const now = new Date().toISOString();
+
+  for (const role of ["customer", "admin", "pemilik"]) {
+    await db.execute({
+      sql: "INSERT OR IGNORE INTO users(name,email,password_hash,role,recovery_code,created_at) VALUES(?,?,?,?,?,?)",
+      args: [
+        role.charAt(0).toUpperCase() + role.slice(1),
+        (role + "@test.example").toLowerCase(),
+        hash,
+        role,
+        recovery,
+        now,
+      ],
+    });
+  }
+
+  await db.execute("UPDATE rooms SET status='perbaikan' WHERE id>22");
+  await db.execute(
+    "INSERT INTO promos(property_id,room_type,kind,value,start_date,end_date) VALUES(1,'Kamar kosongan','persen',10,'2000-01-01','2099-01-01')",
   );
+
   const today = new Date().toLocaleDateString("sv-SE", {
     timeZone: "Asia/Jakarta",
   });
   for (let i = 1; i <= 12; i++) {
-    db.prepare(
-      "INSERT INTO bookings(id,rid,uid,start,end,status,resident,created) VALUES(?,?,0,'2020-01-01','2099-01-01','Dihuni','Penghuni uji',?)",
-    ).run("lama-" + i, i, today);
-    db.prepare("INSERT INTO stays VALUES(?,'2020-01-01',NULL)").run(
-      "lama-" + i,
-    );
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO bookings(
+        booking_code,customer_id,room_id,resident_name,start_date,end_date,
+        base_price,discount_amount,total_price,rate_snapshot,unit_snapshot,
+        type_snapshot,status,payment_deadline,created_at
+      ) VALUES(?,0,?,'Penghuni uji','2020-01-01','2099-01-01',6000000,0,6000000,6000000,'tahunan','Kamar kosongan','checkin',0,?)`,
+      args: ["lama-" + i, i, today],
+    });
+    await db.execute({
+      sql: "UPDATE rooms SET status='dihuni' WHERE id=?",
+      args: [i],
+    });
   }
+
   browser = await chromium.launch({
     executablePath: browserPath,
     headless: true,
@@ -81,6 +110,7 @@ try {
   const c = await browser.newContext(),
     p = await c.newPage();
   p.setDefaultTimeout(12000);
+
   for (const width of [360, 375, 768, 1280]) {
     await p.setViewportSize({ width, height: 850 });
     for (const route of ["/", "/kamar", "/masuk"]) {
@@ -93,6 +123,7 @@ try {
       );
     }
   }
+
   const login = async (page, role) => {
     await page.goto(base + "/masuk");
     await page
@@ -102,11 +133,13 @@ try {
     await page.getByRole("button", { name: "Masuk akun", exact: true }).click();
     await page.waitForURL("**/akun");
   };
+
   await p.setViewportSize({ width: 360, height: 800 });
   await login(p, "customer");
   await p.goto(base + "/kamar");
   await p.getByText(/10 kamar tersedia/).waitFor();
   await p.getByText("Total Rp5.400.000").waitFor();
+
   const p2 = await c.newPage();
   await p2.goto(base + "/kamar");
   await Promise.all(
@@ -115,11 +148,14 @@ try {
     ),
   );
   await p.waitForTimeout(500);
-  const booked = db.prepare("SELECT * FROM bookings WHERE uid=1").all();
-  assert.equal(booked.length, 1);
-  const b = booked[0];
+
+  const booked = await db.execute("SELECT * FROM bookings WHERE customer_id=1");
+  assert.equal(booked.rows.length, 1);
+  const b = booked.rows[0];
+  const bookingCode = String(b.booking_code);
+
   await p.goto(base + "/akun?tab=pesanan");
-  await p.locator("summary").filter({ hasText: b.id }).click();
+  await p.locator("summary").filter({ hasText: bookingCode }).click();
   await p
     .locator("input[type=file]")
     .setInputFiles({
@@ -134,21 +170,23 @@ try {
     .first()
     .waitFor();
   assert.equal(
-    (await c.request.get(base + "/api/bukti/" + b.id)).status(),
+    (await c.request.get(base + "/api/bukti/" + bookingCode)).status(),
     200,
   );
+
   const other = await browser.newContext();
   const owner = await other.newPage();
   await login(owner, "pemilik");
   assert.equal(
-    (await other.request.get(base + "/api/bukti/" + b.id)).status(),
+    (await other.request.get(base + "/api/bukti/" + bookingCode)).status(),
     404,
   );
+
   const a = await browser.newContext(),
     admin = await a.newPage();
   await login(admin, "admin");
   await admin.getByText("54,5% (12/22)").waitFor();
-  await admin.goto(base + "/akun?tab=pesanan&code=" + b.id);
+  await admin.goto(base + "/akun?tab=pesanan&code=" + bookingCode);
   const order = admin.locator("details.order").first();
   const expand = async () => {
     if (
@@ -175,7 +213,9 @@ try {
   await expand();
   await order.getByRole("button", { name: "Check-out penghuni" }).click();
   await order.getByText("Selesai", { exact: true }).first().waitFor();
-  assert(db.prepare("SELECT departure FROM guests").get().departure);
+  const guestCheck = await db.execute("SELECT check_out_time FROM guest_logs");
+  assert(guestCheck.rows[0]?.check_out_time);
+
   for (const [q, v] of [
     ["Berapa tarif?", "Rp6.000.000"],
     ["Apa fasilitasnya?", "CCTV"],
@@ -187,6 +227,7 @@ try {
     });
     assert((await r.json()).answer.includes(v));
   }
+
   await admin.goto(base + "/akun?tab=properti");
   const create = admin
     .locator("details")
@@ -200,6 +241,7 @@ try {
   await create.getByLabel("Tampilkan dalam katalog").check();
   await create.getByRole("button", { name: "Simpan properti" }).click();
   await admin.getByRole("heading", { name: "Hotel Uji" }).waitFor();
+
   await owner.goto(base + "/akun?tab=properti");
   const hotel = owner
     .locator("section.panel")
@@ -211,7 +253,7 @@ try {
   await type.getByLabel("Nama tipe").fill("Single");
   await type.getByLabel("Ukuran dan fasilitas khusus").fill("12 m²");
   await type.getByLabel("Harga (Rp)").fill("250000");
-  await type.getByLabel("Satuan").selectOption("malam");
+  await type.getByLabel("Satuan").selectOption("harian");
   await type.getByRole("button").click();
   await hotel.getByRole("heading", { name: "Single" }).waitFor();
   await hotel.getByText("Unit kamar (0)").click();
@@ -221,12 +263,14 @@ try {
   await room.getByLabel("Nomor kamar baru atau lama").fill("101");
   await room.getByRole("button").click();
   await hotel.getByText("Unit kamar (1)").waitFor();
+
   await p.goto(base + "/akun?tab=notifikasi");
   await p.getByRole("button", { name: "Tandai semua dibaca" }).click();
   await p
     .getByText(/Dibaca ·/)
     .first()
     .waitFor();
+
   const fresh = await browser.newContext(),
     reg = await fresh.newPage();
   await reg.goto(base + "/masuk?mode=daftar");
@@ -249,6 +293,7 @@ try {
     .getByRole("status")
     .filter({ hasText: "Kata sandi diperbarui" })
     .waitFor();
+
   await p.goto(base);
   await p.setViewportSize({ width: 1280, height: 900 });
   await p.evaluate(() => document.fonts.ready);
@@ -263,12 +308,13 @@ try {
       await p.locator("h1").evaluate((e) => getComputedStyle(e).fontFamily)
     ).includes("DM Sans"),
   );
-  await p.screenshot({ path: path.join(dir, "beranda.png") });
-  console.log("Preview hasil uji:", path.join(dir, "beranda.png"));
+  await p.screenshot({ path: "/tmp/beranda.png" });
+  console.log("Preview hasil uji:", "/tmp/beranda.png");
   console.log(
     "PASS: 4 viewport widths, search, concurrent reservation, discount, proof authorization, occupancy, approval, stay, guest, checkout and catalog chat.",
   );
 } finally {
   await browser?.close();
+  db.close();
   server.kill();
 }

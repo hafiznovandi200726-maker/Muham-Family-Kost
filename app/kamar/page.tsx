@@ -1,44 +1,81 @@
-import {
-  all,
-  one,
-  available,
-  period,
-  price,
-  money,
-  today,
-  user,
-} from "@/lib/db";
 import Image from "next/image";
 import Link from "next/link";
+import {
+  all,
+  available,
+  initDb,
+  money,
+  one,
+  period,
+  price,
+  today,
+  unitLabel,
+  user,
+} from "@/lib/db";
 import Form from "@/components/form";
 import SearchBar from "@/components/search";
+
 export const metadata = { title: "Katalog kamar" };
+
 export default async function Catalog({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string>>;
 }) {
+  await initDb();
   const q = await searchParams;
-  const types = all(
-    "SELECT t.*,p.name property,p.facilities,p.location,p.contact FROM types t JOIN props p ON p.id=t.pid WHERE p.published=1",
+  const typeList = await all(
+    `SELECT t.id, t.property_id, t.name, t.size_info, t.price, t.billing_unit,
+            p.name AS property, p.facilities, p.address, p.description,
+            p.contact_whatsapp, p.bank_info
+     FROM room_types t
+     JOIN properties p ON p.id = t.property_id
+     WHERE p.is_published = 1
+     ORDER BY t.id`,
   );
-  const t = types.find((t) => String(t.id) === q.tipe) || types[0];
+
+  const t = typeList.find((x) => String(x.id) === q.tipe) || typeList[0];
   const start = q.mulai || today(),
     len = Number(q.durasi || 1);
   let end = "";
   try {
-    if (t && start >= today()) end = period(start, len, String(t.unit));
+    if (t && start >= today())
+      end = period(start, len, String(t.billing_unit));
   } catch {}
-  const rooms = end ? available(Number(t.id), start, end) : [];
-  const a = t ? price(t, len) : null;
-  const photo = t && one("SELECT alt FROM photos WHERE pid=?", t.pid);
-  const u = await user();
+
+  const [roomsList, a, photo, u] = await Promise.all([
+    end && t
+      ? available(Number(t.property_id), String(t.name), start, end)
+      : Promise.resolve([]),
+    t
+      ? price(
+          {
+            property_id: Number(t.property_id),
+            name: String(t.name),
+            price: Number(t.price),
+          },
+          len,
+        )
+      : Promise.resolve(null),
+    t
+      ? one(
+          "SELECT alt FROM property_photos WHERE property_id=?",
+          Number(t.property_id),
+        )
+      : Promise.resolve(undefined),
+    user(),
+  ]);
+  const unit = t ? unitLabel(String(t.billing_unit)) : "tahun";
+  const contactText = [t?.contact_whatsapp, t?.bank_info]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div className="wrap section">
       <div className="kicker">MUHAM FAMILY KOST</div>
       <h1>Katalog kamar</h1>
       <div className="links">
-        {types.map((x) => (
+        {typeList.map((x) => (
           <Link key={x.id} href={"/kamar?tipe=" + x.id}>
             {x.property} · {x.name}
           </Link>
@@ -50,13 +87,13 @@ export default async function Catalog({
             start={start}
             length={String(len)}
             tid={String(t.id)}
-            unit={String(t.unit)}
+            unit={unit}
           />
           <div className="feature catalog">
             <Image
               src={
                 photo
-                  ? "/api/foto/" + t.pid
+                  ? "/api/foto/" + t.property_id
                   : "/images/muham-family-kost-room.jpg"
               }
               alt={String(
@@ -69,12 +106,12 @@ export default async function Catalog({
             <div>
               <div className="kicker">{t.property}</div>
               <h2>{t.name}</h2>
-              <p>{t.size}</p>
+              <p>{t.size_info}</p>
               <p>{t.facilities}</p>
-              {t.location && <p>{t.location}</p>}
-              {t.contact && <p>Kontak pengelola · {t.contact}</p>}
+              {t.address && <p>{t.address}</p>}
+              {contactText && <p>Kontak pengelola · {contactText}</p>}
               <strong>
-                {money(t.price)} / {t.unit}
+                {money(t.price)} / {unit}
               </strong>
             </div>
           </div>
@@ -82,20 +119,20 @@ export default async function Catalog({
             <div className="panel">
               <h2>Ringkasan sewa</h2>
               <p>
-                {start} hingga {end} · {rooms.length} kamar tersedia
+                {start} hingga {end} · {roomsList.length} kamar tersedia
               </p>
               <p>
                 Harga dasar {money(a.base)} · Potongan {money(a.discount)}
               </p>
               <h3>Total {money(a.total)}</h3>
-              {rooms.length ? (
+              {roomsList.length ? (
                 u ? (
                   <Form
                     op="book"
                     label="Konfirmasi pesanan"
                     values={{
-                      pid: t.pid,
-                      tid: t.id,
+                      pid: Number(t.property_id),
+                      tid: Number(t.id),
                       start,
                       length: len,
                       total: a.total,
@@ -104,9 +141,9 @@ export default async function Catalog({
                     <label>
                       Nomor kamar
                       <select name="rid">
-                        {rooms.map((r) => (
-                          <option value={r.id} key={r.id}>
-                            Kamar {r.num}
+                        {roomsList.map((r) => (
+                          <option value={Number(r.id)} key={Number(r.id)}>
+                            Kamar {r.room_number}
                           </option>
                         ))}
                       </select>

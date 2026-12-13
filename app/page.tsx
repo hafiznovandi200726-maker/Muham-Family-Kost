@@ -16,7 +16,8 @@ import {
   Cctv,
 } from "lucide-react";
 import SearchBar from "@/components/search";
-import { one, money } from "@/lib/db";
+import { initDb, money, one, unitLabel } from "@/lib/db";
+
 const facilities = [
   [Droplets, "Air bersih", "Pasokan air untuk kebutuhan harian."],
   [Sparkles, "Kebersihan", "Biaya kebersihan sudah termasuk sewa."],
@@ -24,10 +25,20 @@ const facilities = [
   [ShieldCheck, "Keamanan", "Layanan keamanan di lingkungan kos."],
   [Cctv, "CCTV", "Pemantauan area bersama."],
 ] as const;
-export default function Home() {
-  const p = one("SELECT * FROM props WHERE id=1 AND published=1");
-  const t = p && one("SELECT * FROM types WHERE pid=1 ORDER BY id LIMIT 1");
-  const count = one("SELECT count(*) n FROM rooms WHERE pid=1").n;
+
+export default async function Home() {
+  await initDb();
+
+  const p = await one("SELECT * FROM properties WHERE id=1 AND is_published=1");
+  const [t, countRow] = await Promise.all([
+    p
+      ? one("SELECT * FROM room_types WHERE property_id=1 ORDER BY id LIMIT 1")
+      : Promise.resolve(undefined),
+    one("SELECT count(*) n FROM rooms WHERE property_id=1"),
+  ]);
+  const roomCount = Number(countRow?.n ?? 0);
+  const unit = unitLabel(String(t?.billing_unit || "tahunan"));
+
   return (
     <>
       <section className="wrap hero">
@@ -55,13 +66,13 @@ export default function Home() {
       <section className="band">
         <div className="wrap metrics">
           {[
-            [Layers3, count + " kamar", "Total unit hunian"],
+            [Layers3, roomCount + " kamar", "Total unit hunian"],
             [Expand, "3 × 4 meter", "Luas ruang kamar"],
             [KeyRound, "Kosongan", "Tipe kamar"],
             [
               Banknote,
               t ? money(t.price) : "Lihat katalog",
-              "Tarif per " + (t?.unit || "tahun"),
+              "Tarif per " + unit,
             ],
           ].map(([I, title, desc]) => {
             const Icon = I as typeof Layers3;
@@ -88,7 +99,7 @@ export default function Home() {
             Lihat katalog <ArrowUpRight size={16} />
           </Link>
         </div>
-        {t ? (
+        {t && p ? (
           <div className="feature">
             <Image
               src="/images/kos-5462.webp"
@@ -102,9 +113,9 @@ export default function Home() {
                 {p.kind}
               </div>
               <h3>{t.name}</h3>
-              <p>{t.size}. Atur ruang sesuai kebutuhanmu.</p>
+              <p>{t.size_info}. Atur ruang sesuai kebutuhanmu.</p>
               <strong>
-                {money(t.price)} / {t.unit}
+                {money(t.price)} / {unit}
               </strong>
               <Link className="btn" href="/kamar">
                 Lihat kamar <ArrowRight size={16} />

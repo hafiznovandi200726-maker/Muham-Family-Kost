@@ -33,6 +33,80 @@ Remove-Item Env:ADMIN_PASSWORD
 
 Simpan kode pemulihan yang dicetak. Masuk sebagai Admin, lalu buka **Area pengelola → Pengguna** untuk memberikan peran Pemilik kepada akun yang telah mendaftar. Pilih pemilik pada **Properti → Profil dan publikasi**. Pengelola dapat mengubah status publikasi, foto, kontak, instruksi transfer, kamar, promosi, dan jadwal perbaikan.
 
+## Panduan untuk anggota baru
+
+Bagian ini untuk anggota tim yang baru pertama kali menjalankan proyek di komputernya.
+
+### Yang perlu disiapkan
+
+- Node.js versi 22 atau lebih baru (diuji pada versi 22 dan 24) dan Git.
+- Akun GitHub, serta Chrome atau Edge jika ingin menjalankan `npm run verify`.
+- Kunci Gemini API dari [Google AI Studio](https://aistudio.google.com). Kunci ini opsional. Tanpa kunci, aplikasi tetap berjalan, tetapi asisten hanya menjawab sapaan sederhana.
+
+### Langkah menjalankan
+
+1. Salin repository dan masuk ke foldernya.
+
+   ```bash
+   git clone <url-repository>
+   cd Muham-Family-Kost
+   ```
+
+2. Pasang dependensi.
+
+   ```bash
+   npm ci
+   ```
+
+3. Salin contoh konfigurasi menjadi `.env.local`.
+
+   ```powershell
+   Copy-Item .env.example .env.local
+   ```
+
+   Di macOS atau Linux gunakan `cp .env.example .env.local`.
+
+4. Buka `.env.local`, lalu isi `GEMINI_API_KEY` dengan kunci milik sendiri. Baris `GEMINI_MODEL` boleh dikosongkan karena sudah ada nilai bawaan. File `.env.local` tidak ikut ke GitHub. Jangan pernah meng-commit kunci API.
+
+5. Jalankan server pengembangan.
+
+   ```bash
+   npm run dev
+   ```
+
+   Buka [beranda lokal](http://localhost:3000) setidaknya sekali supaya basis data dibuat. Jika `.env.local` diubah, hentikan server dengan Ctrl+C lalu jalankan lagi.
+
+6. Buat akun administrator dari terminal lain dengan langkah pada bagian **Akun pengelola** di atas. Langkah ini harus dilakukan setelah beranda dibuka sekali.
+
+7. Masuk dengan akun tersebut melalui **Masuk akun**, lalu coba fitur di **Area pengelola**.
+
+### Alur kontribusi
+
+1. Pastikan identitas Git sama dengan akun GitHub, jika tidak commit tidak terhubung ke akun.
+
+   ```bash
+   git config user.name "Nama Kamu"
+   git config user.email "email-akun-github@contoh.com"
+   ```
+
+2. Buat branch baru untuk setiap tugas.
+
+   ```bash
+   git checkout -b feat/nama-tugas
+   ```
+
+3. Kerjakan perubahan, lalu jalankan `npm run build` untuk memastikan aplikasi tetap dapat dibangun.
+
+4. Simpan perubahan dengan pesan commit yang jelas, lalu kirim ke GitHub.
+
+   ```bash
+   git add .
+   git commit -m "tambah panduan menjalankan aplikasi"
+   git push origin feat/nama-tugas
+   ```
+
+5. Buka Pull Request ke `main` di GitHub, minta anggota lain memeriksa, lalu gabungkan (merge).
+
 ## Konfigurasi
 
 | Variabel | Fungsi |
@@ -41,6 +115,8 @@ Simpan kode pemulihan yang dicetak. Masuk sebagai Admin, lalu buka **Area pengel
 | COOKIE_SECURE | Gunakan `true` untuk deployment HTTPS. Untuk HTTP localhost, biarkan kosong. |
 | GEMINI_API_KEY | Kunci Gemini API. Wajib untuk jawaban AI dan hanya dibaca oleh server. Jangan pernah menaruhnya di kode browser. |
 | GEMINI_MODEL | Nama model Gemini `generateContent`; bawaan `gemini-3.8-flash`. |
+
+Contoh isi konfigurasi tersedia di `.env.example`. Salin menjadi `.env.local` dan isi nilainya.
 
 Asisten menggunakan Gemini API. Server hanya mengirim pertanyaan dan ringkasan katalog properti yang dipublikasikan. Pertanyaan di luar topik kos ditolak, dan instruksi untuk mengubah batasan asisten diabaikan. Tanpa `GEMINI_API_KEY`, jawaban AI tidak tersedia; sapaan sederhana dan penolakan topik di luar kos tetap dapat digunakan.
 
@@ -60,10 +136,10 @@ Untuk development lokal, atur `GEMINI_API_KEY` di `.env.local` lalu mulai ulang 
 
 ```powershell
 npm run build
-node scripts/verify.mjs
+npm run verify
 ```
 
-Skrip pengujian menggunakan Edge headless dan server sementara pada port 4317. Gunakan `BROWSER_PATH` untuk jalur executable Chromium lain atau `TEST_PORT` untuk port alternatif. Skrip membuat direktori baru di folder temporer untuk data uji.
+Skrip pengujian menggunakan Chrome atau Edge headless yang dicari otomatis di Windows, macOS, dan Linux, serta server sementara pada port 4317. Gunakan `BROWSER_PATH` bila browser berada di lokasi lain atau `TEST_PORT` untuk port alternatif. Skrip membuat direktori baru di folder temporer untuk data uji.
 
 | PRD | Cakupan pemeriksaan |
 | --- | --- |

@@ -1,11 +1,27 @@
 import { chromium } from "playwright-core";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes, scryptSync } from "node:crypto";
 import assert from "node:assert/strict";
+
+const kandidat = [
+  process.env.BROWSER_PATH,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].filter(Boolean);
+const browserPath = kandidat.find((p) => existsSync(p));
+if (!browserPath)
+  throw new Error(
+    "Browser tidak ditemukan. Isi BROWSER_PATH dengan lokasi Chrome atau Edge.",
+  );
 const dir = mkdtempSync(path.join(tmpdir(), "kos-verify-"));
 const port = Number(process.env.TEST_PORT || 4317),
   base = "http://127.0.0.1:" + port;
@@ -59,9 +75,7 @@ try {
     );
   }
   browser = await chromium.launch({
-    executablePath:
-      process.env.BROWSER_PATH ||
-      "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    executablePath: browserPath,
     headless: true,
   });
   const c = await browser.newContext(),

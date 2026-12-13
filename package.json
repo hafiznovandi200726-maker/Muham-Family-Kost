@@ -18,7 +18,8 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start",
-    "admin": "node scripts/admin.mjs"
+    "admin": "node scripts/admin.mjs",
+    "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.65.1",

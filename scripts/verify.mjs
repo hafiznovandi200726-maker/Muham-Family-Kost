@@ -1,0 +1,260 @@
+import { chromium } from "playwright-core";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { randomBytes, scryptSync } from "node:crypto";
+import assert from "node:assert/strict";
+const dir = mkdtempSync(path.join(tmpdir(), "kos-verify-"));
+const port = Number(process.env.TEST_PORT || 4317),
+  base = "http://127.0.0.1:" + port;
+const server = spawn(
+  process.execPath,
+  [
+    "node_modules/next/dist/bin/next",
+    "start",
+    "-p",
+    String(port),
+    "-H",
+    "127.0.0.1",
+  ],
+  {
+    env: { ...process.env, MITRA_DATA_DIR: dir },
+    stdio: "inherit",
+    windowsHide: true,
+  },
+);
+let browser;
+try {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(base)).ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const db = new DatabaseSync(path.join(dir, "mitra.sqlite"));
+  const pass = randomBytes(12).toString("hex");
+  const salt = randomBytes(16).toString("hex"),
+    hash = salt + "." + scryptSync(pass, salt, 64).toString("hex");
+  for (const role of ["Customer", "Admin", "Pemilik"])
+    db.prepare("INSERT INTO users(name,email,hash,role) VALUES(?,?,?,?)").run(
+      role,
+      role + "@test.example",
+      hash,
+      role,
+    );
+  db.exec(
+    "UPDATE users SET email=lower(email); UPDATE rooms SET repair=1 WHERE id>22; INSERT INTO promos(tid,kind,value,start,end) VALUES(1,'persen',10,'2000-01-01','2099-01-01')",
+  );
+  const today = new Date().toLocaleDateString("sv-SE", {
+    timeZone: "Asia/Jakarta",
+  });
+  for (let i = 1; i <= 12; i++) {
+    db.prepare(
+      "INSERT INTO bookings(id,rid,uid,start,end,status,resident,created) VALUES(?,?,0,'2020-01-01','2099-01-01','Dihuni','Penghuni uji',?)",
+    ).run("lama-" + i, i, today);
+    db.prepare("INSERT INTO stays VALUES(?,'2020-01-01',NULL)").run(
+      "lama-" + i,
+    );
+  }
+  browser = await chromium.launch({
+    executablePath:
+      process.env.BROWSER_PATH ||
+      "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    headless: true,
+  });
+  const c = await browser.newContext(),
+    p = await c.newPage();
+  p.setDefaultTimeout(12000);
+  for (const width of [360, 375, 768, 1280]) {
+    await p.setViewportSize({ width, height: 850 });
+    for (const route of ["/", "/kamar", "/masuk"]) {
+      await p.goto(base + route);
+      assert(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        route + " overflow " + width,
+      );
+    }
+  }
+  const login = async (page, role) => {
+    await page.goto(base + "/masuk");
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill(role + "@test.example");
+    await page.getByLabel("Kata sandi", { exact: true }).fill(pass);
+    await page.getByRole("button", { name: "Masuk akun", exact: true }).click();
+    await page.waitForURL("**/akun");
+  };
+  await p.setViewportSize({ width: 360, height: 800 });
+  await login(p, "customer");
+  await p.goto(base + "/kamar");
+  await p.getByText(/10 kamar tersedia/).waitFor();
+  await p.getByText("Total Rp5.400.000").waitFor();
+  const p2 = await c.newPage();
+  await p2.goto(base + "/kamar");
+  await Promise.all(
+    [p, p2].map((page) =>
+      page.getByRole("button", { name: "Konfirmasi pesanan" }).click(),
+    ),
+  );
+  await p.waitForTimeout(500);
+  const booked = db.prepare("SELECT * FROM bookings WHERE uid=1").all();
+  assert.equal(booked.length, 1);
+  const b = booked[0];
+  await p.goto(base + "/akun?tab=pesanan");
+  await p.locator("summary").filter({ hasText: b.id }).click();
+  await p
+    .locator("input[type=file]")
+    .setInputFiles({
+      name: "uji.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4\nBukti transfer pengujian"),
+    });
+  await p.getByRole("button", { name: "Kirim bukti" }).click();
+  await p
+    .locator(".order summary b")
+    .filter({ hasText: "Menunggu verifikasi" })
+    .first()
+    .waitFor();
+  assert.equal(
+    (await c.request.get(base + "/api/bukti/" + b.id)).status(),
+    200,
+  );
+  const other = await browser.newContext();
+  const owner = await other.newPage();
+  await login(owner, "pemilik");
+  assert.equal(
+    (await other.request.get(base + "/api/bukti/" + b.id)).status(),
+    404,
+  );
+  const a = await browser.newContext(),
+    admin = await a.newPage();
+  await login(admin, "admin");
+  await admin.getByText("54,5% (12/22)").waitFor();
+  await admin.goto(base + "/akun?tab=pesanan&code=" + b.id);
+  const order = admin.locator("details.order").first();
+  const expand = async () => {
+    if (
+      !(await order.getAttribute("open")) &&
+      !(await order.evaluate((e) => e.open))
+    )
+      await order.locator("summary").first().click();
+  };
+  await expand();
+  await order.getByRole("button", { name: "Setujui pembayaran" }).click();
+  await admin.waitForURL("**/akun?tab=pesanan");
+  await expand();
+  await order.getByRole("button", { name: "Check-in penghuni" }).click();
+  await order.getByText("Dihuni", { exact: true }).first().waitFor();
+  await expand();
+  await order.getByLabel("Nama tamu").fill("Tamu uji");
+  await order.getByRole("button", { name: "Catat kunjungan" }).click();
+  await order.getByText(/Tamu uji/).waitFor({ state: "attached" });
+  await expand();
+  await order.getByRole("button", { name: "Catat tamu keluar" }).click();
+  await order
+    .getByRole("button", { name: "Catat tamu keluar" })
+    .waitFor({ state: "detached" });
+  await expand();
+  await order.getByRole("button", { name: "Check-out penghuni" }).click();
+  await order.getByText("Selesai", { exact: true }).first().waitFor();
+  assert(db.prepare("SELECT departure FROM guests").get().departure);
+  for (const [q, v] of [
+    ["Berapa tarif?", "Rp6.000.000"],
+    ["Apa fasilitasnya?", "CCTV"],
+    ["Apakah listrik termasuk?", "belum tercatat"],
+  ]) {
+    const r = await fetch(base + "/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ q }),
+    });
+    assert((await r.json()).answer.includes(v));
+  }
+  await admin.goto(base + "/akun?tab=properti");
+  const create = admin
+    .locator("details")
+    .filter({ has: admin.locator("summary", { hasText: "Tambah properti" }) })
+    .first();
+  await create.locator("summary").first().click();
+  await create.getByLabel("Nama properti").fill("Hotel Uji");
+  await create.locator("select[name=kind]").selectOption("Hotel");
+  await create.getByLabel("Fasilitas termasuk").fill("Air");
+  await create.locator("select[name=owner]").selectOption("3");
+  await create.getByLabel("Tampilkan dalam katalog").check();
+  await create.getByRole("button", { name: "Simpan properti" }).click();
+  await admin.getByRole("heading", { name: "Hotel Uji" }).waitFor();
+  await owner.goto(base + "/akun?tab=properti");
+  const hotel = owner
+    .locator("section.panel")
+    .filter({ has: owner.getByRole("heading", { name: "Hotel Uji" }) });
+  await hotel.getByText("Tambah tipe kamar", { exact: true }).click();
+  const type = hotel
+    .locator("form")
+    .filter({ has: owner.getByRole("button", { name: "Simpan tipe" }) });
+  await type.getByLabel("Nama tipe").fill("Single");
+  await type.getByLabel("Ukuran dan fasilitas khusus").fill("12 m²");
+  await type.getByLabel("Harga (Rp)").fill("250000");
+  await type.getByLabel("Satuan").selectOption("malam");
+  await type.getByRole("button").click();
+  await hotel.getByRole("heading", { name: "Single" }).waitFor();
+  await hotel.getByText("Unit kamar (0)").click();
+  const room = hotel
+    .locator("form")
+    .filter({ has: owner.getByRole("button", { name: "Simpan unit" }) });
+  await room.getByLabel("Nomor kamar baru atau lama").fill("101");
+  await room.getByRole("button").click();
+  await hotel.getByText("Unit kamar (1)").waitFor();
+  await p.goto(base + "/akun?tab=notifikasi");
+  await p.getByRole("button", { name: "Tandai semua dibaca" }).click();
+  await p
+    .getByText(/Dibaca ·/)
+    .first()
+    .waitFor();
+  const fresh = await browser.newContext(),
+    reg = await fresh.newPage();
+  await reg.goto(base + "/masuk?mode=daftar");
+  await reg.getByLabel("Nama lengkap").fill("Penghuni baru");
+  await reg.getByLabel("Email", { exact: true }).fill("baru@test.example");
+  await reg.getByLabel("Kata sandi", { exact: true }).fill(pass);
+  await reg.getByRole("button", { name: "Buat akun" }).click();
+  await reg.getByRole("status").filter({ hasText: "Akun dibuat" }).waitFor();
+  const code = (
+    await reg.getByRole("status").filter({ hasText: "Akun dibuat" }).innerText()
+  )
+    .split(": ")
+    .pop();
+  await reg.goto(base + "/masuk?mode=pulihkan");
+  await reg.getByLabel("Email", { exact: true }).fill("baru@test.example");
+  await reg.getByLabel("Kode pemulihan").fill(code);
+  await reg.getByLabel("Kata sandi baru").fill(pass + "x");
+  await reg.getByRole("button", { name: "Pulihkan akun" }).click();
+  await reg
+    .getByRole("status")
+    .filter({ hasText: "Kata sandi diperbarui" })
+    .waitFor();
+  await p.goto(base);
+  await p.setViewportSize({ width: 1280, height: 900 });
+  await p.evaluate(() => document.fonts.ready);
+  assert.equal(
+    await p
+      .locator("body")
+      .evaluate((e) => getComputedStyle(e).backgroundColor),
+    "rgb(248, 246, 241)",
+  );
+  assert(
+    (
+      await p.locator("h1").evaluate((e) => getComputedStyle(e).fontFamily)
+    ).includes("DM Sans"),
+  );
+  await p.screenshot({ path: path.join(dir, "beranda.png") });
+  console.log("Preview hasil uji:", path.join(dir, "beranda.png"));
+  console.log(
+    "PASS: 4 viewport widths, search, concurrent reservation, discount, proof authorization, occupancy, approval, stay, guest, checkout and catalog chat.",
+  );
+} finally {
+  await browser?.close();
+  server.kill();
+}

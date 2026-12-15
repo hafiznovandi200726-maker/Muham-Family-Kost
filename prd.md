@@ -30,7 +30,7 @@ Jumlah 24 merupakan inventaris fisik. Sebelum membuka pemesanan, pemilik perlu m
 | Mengelola penghuni dan tamu | Semua properti | Properti yang ditugaskan | Melihat informasi masa tinggal sendiri |
 | Melihat laporan | Lintas properti | Properti yang ditugaskan | Riwayat transaksi sendiri |
 
-Pengunjung dapat menggunakan katalog dan chatbot sebelum masuk. Sistem meminta pengguna masuk saat melanjutkan pemesanan. Pendaftaran publik menghasilkan akun Customer. Pemeriksaan peran dan kepemilikan data berlaku di server untuk setiap permintaan.
+Pengunjung dapat menggunakan katalog sebelum masuk. Sistem meminta pengguna masuk saat melanjutkan pemesanan. Pendaftaran publik menghasilkan akun Customer. Pemeriksaan peran dan kepemilikan data berlaku di server untuk setiap permintaan.
 
 ## 4. Alur utama
 
@@ -55,7 +55,6 @@ Pengunjung dapat menggunakan katalog dan chatbot sebelum masuk. Sistem meminta p
 | F09 | Notifikasi | Pusat notifikasi dalam aplikasi mendukung status dibaca. Customer mendapat notifikasi pesanan, tenggat, dan hasil verifikasi. Pengelola mendapat notifikasi pesanan dan bukti baru. Kedua pihak mendapat pengingat masa sewa berakhir dengan waktu yang dapat ditetapkan pengelola. |
 | F10 | Diskon kamar | Pengelola dapat menetapkan diskon nominal atau persentase per tipe kamar dengan periode promosi. Ringkasan menampilkan harga awal, potongan, dan total sebelum Customer mengonfirmasi. Mengubah promosi tidak mengubah pesanan yang sudah dibuat. |
 | F11 | Antarmuka modern dan responsif | Pada lebar layar 360 piksel, Customer dapat memilih tanggal, memeriksa total, memesan, serta mengunggah bukti tanpa menggulir halaman secara horizontal. Status dapat dibedakan melalui teks. Formulir memiliki label dan pesan kesalahan yang menjelaskan perbaikannya. |
-| F12 | Chatbot AI | Chatbot menjawab dalam bahasa Indonesia berdasarkan katalog aktif untuk properti yang dipilih. Pertanyaan tentang tarif Muham Family Kost menghasilkan Rp6.000.000 per kamar per tahun sebelum diskon. Pertanyaan tentang ukuran menghasilkan 3 × 4 meter di luar kamar mandi. Jika informasi belum tercatat, chatbot menyatakan hal tersebut dan mengarahkan pengguna ke kontak pengelola. |
 
 ## 6. Aturan bisnis yang diusulkan
 
@@ -63,7 +62,6 @@ Pengunjung dapat menggunakan katalog dan chatbot sebelum masuk. Sistem meminta p
 - **Ketersediaan.** Kamar harus aktif, siap digunakan untuk periode pilihan, dan bebas dari benturan dengan penahanan, pesanan terkonfirmasi, masa hunian, atau jadwal perbaikan. Pemeriksaan dan penahanan dilakukan sebagai satu transaksi.
 - **Status pesanan.** Alur normal bergerak dari menunggu pembayaran ke menunggu verifikasi, terkonfirmasi, sedang dihuni, lalu selesai. Pesanan tanpa bukti menjadi kedaluwarsa setelah tenggat. Jika bukti ditolak, pengelola menetapkan tenggat pengiriman ulang yang terlihat oleh Customer. Pesanan terbayar yang dibatalkan perlu mencatat keputusan pengembalian dana dan petugas yang memprosesnya.
 - **Diskon.** Usulan awal menggunakan tanggal pemesanan untuk menentukan promosi aktif. Jika ada beberapa promosi yang memenuhi syarat, gunakan satu potongan terbesar. Total minimum Rp0. Sebagai contoh uji, diskon 10% atas sewa satu tahun menghasilkan potongan Rp600.000 dan tagihan Rp5.400.000.
-- **Chatbot.** Gunakan harga, fasilitas, dan promosi dari data yang sama dengan katalog. Jika pertanyaan menyebut beberapa properti atau tipe kamar, minta pengguna memilih. Jawaban tentang ketersediaan memerlukan periode dan hasil pemeriksaan inventaris terbaru. Chatbot hanya mengakses informasi publik.
 
 ## 7. Definisi laporan
 
@@ -84,7 +82,6 @@ Simpan kata sandi sebagai hash dan gunakan HTTPS pada layanan produksi. Batasi a
 
 - **Inventaris awal.** Dengan data uji 24 kamar, 12 dihuni dan 2 dalam perbaikan, katalog menawarkan 10 kamar untuk periode yang sama jika tidak ada pesanan lain. Dashboard menunjukkan okupansi 12/22 atau 54,5%.
 - **Pesanan sampai selesai.** Customer memesan satu tahun saat diskon 10% aktif. Pengelola menyetujui pembayaran Rp5.400.000, mencatat check-in, satu kunjungan tamu, lalu check-out. Riwayat Customer, daftar penghuni, dan laporan penerimaan mencerminkan setiap langkah.
-- **Jawaban chatbot.** Pertanyaan “Apa saja yang termasuk dalam sewa?” menyebut kelima fasilitas mitra. Untuk “Apakah listrik termasuk?”, chatbot menyampaikan bahwa informasi belum tersedia hingga pengelola memperbarui katalog.
 - **Privasi dan perangkat.** Uji akses lintas akun untuk halaman detail dan berkas bukti pembayaran. Jalankan alur booking dari katalog sampai bukti terkirim pada ponsel dan desktop.
 
 ## 10. Keputusan yang perlu dikonfirmasi dengan mitra

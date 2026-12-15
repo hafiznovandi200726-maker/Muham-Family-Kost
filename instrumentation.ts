@@ -4,8 +4,6 @@ export async function register() {
     process.env.NEXT_PHASE !== "phase-production-build"
   ) {
     const { initDb, refresh } = await import("./lib/db");
-    // Do not block Next.js server startup on remote Turso initialization.
-    // Every page/route awaits initDb() directly on demand.
     void initDb().catch((error) => {
       console.error("Inisialisasi basis data awal gagal:", error);
     });

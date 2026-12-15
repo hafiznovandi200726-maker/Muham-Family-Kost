@@ -23,7 +23,6 @@ if (!browserPath)
     "Browser tidak ditemukan. Isi BROWSER_PATH dengan lokasi Chrome atau Edge.",
   );
 
-// Always use an isolated temporary database — never touch production Turso or ./data.
 const tempDir = mkdtempSync(path.join(os.tmpdir(), "muham-verify-"));
 const port = Number(process.env.TEST_PORT || 4317),
   base = "http://127.0.0.1:" + port;
@@ -166,7 +165,6 @@ try {
   await p.getByText(/10 kamar tersedia/).waitFor();
   await p.getByText("Total Rp5.400.000").waitFor();
 
-  // Concurrent reservation -> exactly 1 booking succeeds
   const p2 = await c.newPage();
   await p2.goto(base + "/kamar");
   await Promise.all(
@@ -186,7 +184,6 @@ try {
   });
   assert.equal(payInitial.rows[0]?.status, "pending");
 
-  // Upload payment proof
   await p.goto(base + "/akun?tab=pesanan");
   await p.locator("summary").filter({ hasText: bookingCode }).click();
   await p
@@ -207,7 +204,6 @@ try {
     200,
   );
 
-  // Pemilik promoted by Admin has full admin access (including viewing payment proofs), while another customer does not
   const other = await browser.newContext();
   const owner = await other.newPage();
   await login(owner, "pemilik");
@@ -216,7 +212,6 @@ try {
     200,
   );
 
-  // Admin approval, check-in, guest log, check-out -> verify stays & payments
   const a = await browser.newContext(),
     admin = await a.newPage();
   await login(admin, "admin");
@@ -263,7 +258,6 @@ try {
   });
   assert.equal(payCheck.rows[0]?.status, "verified");
 
-  // Room availability sync test: cancel booking frees room; expired booking frees room; checkout with repair sets room 'perbaikan'
   await p.goto(base + "/kamar");
   await p.getByRole("button", { name: "Konfirmasi pesanan" }).click();
   await p.waitForURL("**/akun");
@@ -286,7 +280,6 @@ try {
   await p.goto(base + "/kamar");
   await p.getByText(/10 kamar tersedia/).waitFor();
 
-  // Expired unpaid booking test
   await p.getByRole("button", { name: "Konfirmasi pesanan" }).click();
   await p.waitForURL("**/akun");
   const expireTarget = await db.execute(
@@ -306,7 +299,6 @@ try {
   await p.goto(base + "/kamar");
   await p.getByText(/10 kamar tersedia/).waitFor();
 
-  // Multi-photo upload test on property 1 (PNG 1x1)
   const png1x1 = Buffer.from(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
     "hex",
@@ -341,7 +333,6 @@ try {
     200,
   );
 
-  // Admin creates property & Owner application + approval flow
   const fresh = await browser.newContext(),
     reg = await fresh.newPage();
   await reg.goto(base + "/masuk?mode=daftar");
@@ -377,7 +368,6 @@ try {
   await reg.getByRole("button", { name: "Kirim pengajuan Pemilik" }).click();
   await reg.getByText(/menunggu verifikasi Admin/).waitFor();
 
-  // Verify user is STILL Customer until Admin approves and ID number is encrypted
   const calonRole = await db.execute(
     "SELECT id, role FROM users WHERE email='calon@test.example'",
   );
@@ -388,7 +378,6 @@ try {
   assert(String(encryptedApp.rows[0]?.id_number || "").startsWith("enc:v1:"));
   assert.equal(encryptedApp.rows[0]?.id_number_masked, "3201••••••••0001");
 
-  // Admin approves Pemilik application
   await admin.goto(base + "/akun?tab=pengguna");
   const appDetails = admin
     .locator("details")
@@ -423,7 +412,6 @@ try {
   await create.getByRole("button", { name: "Simpan properti" }).click();
   await admin.getByRole("heading", { name: "Hotel Uji" }).waitFor();
 
-  // Approved Pemilik manages their property
   await reg.goto(base + "/akun?tab=properti");
   const hotel = reg
     .locator("section.panel")
@@ -446,7 +434,6 @@ try {
   await room.getByRole("button").click();
   await hotel.getByText("Unit kamar (1)").waitFor();
 
-  // Scheduled maintenance test
   await hotel.getByText("Jadwal perbaikan", { exact: true }).click();
   const maintForm = hotel
     .locator("form")

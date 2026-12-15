@@ -1,5 +1,16 @@
 import Form from "./form";
-import { Row, all, money, statusLabel, unitLabel } from "@/lib/db";
+import {
+  PHOTO_CATEGORIES,
+  Row,
+  all,
+  hasAdminAccess,
+  money,
+  paymentStatusLabel,
+  photoCategoryLabel,
+  statusLabel,
+  today,
+  unitLabel,
+} from "@/lib/db";
 
 export function Field({
   name,
@@ -56,7 +67,7 @@ export function Select({
 }
 
 export async function Property({ p, u }: { p?: Row; u: Row }) {
-  const isAdmin = String(u.role).toLowerCase() === "admin";
+  const isAdmin = hasAdminAccess(u);
   const ownerCandidates = isAdmin
     ? await all(
         "SELECT id, name FROM users WHERE role IN ('admin','pemilik') ORDER BY id",
@@ -76,10 +87,22 @@ export async function Property({ p, u }: { p?: Row; u: Row }) {
         options={["Kos", "Hotel", "Penginapan"]}
         value={p?.kind}
       />
+      <Select
+        name="segment"
+        label="Kategori penghuni"
+        options={["Kos Putra", "Kos Putri", "Kos Campur", "Umum"]}
+        value={p?.segment || "Kos Putra"}
+      />
       <Field
         name="address"
         label="Alamat"
         value={p?.address}
+        required={false}
+      />
+      <Field
+        name="maps_url"
+        label="Tautan Google Maps"
+        value={p?.maps_url}
         required={false}
       />
       <Field
@@ -98,6 +121,12 @@ export async function Property({ p, u }: { p?: Row; u: Row }) {
         name="bank_info"
         label="Rekening transfer"
         value={p?.bank_info}
+        required={false}
+      />
+      <Field
+        name="payment_terms"
+        label="Ketentuan pembayaran"
+        value={p?.payment_terms}
         required={false}
       />
       <Field
@@ -147,10 +176,16 @@ export async function Manage({ props, u }: { props: Row[]; u: Row }) {
       {await Promise.all(
         props.map(async (p) => {
           const pid = Number(p.id);
-          const typeRows = await all(
-            "SELECT * FROM room_types WHERE property_id=? ORDER BY id",
-            pid,
-          );
+          const [typeRows, photoRows] = await Promise.all([
+            all(
+              "SELECT * FROM room_types WHERE property_id=? ORDER BY id",
+              pid,
+            ),
+            all(
+              "SELECT id, category, alt FROM property_photos WHERE property_id=? ORDER BY id",
+              pid,
+            ),
+          ]);
           const v = { pid, tab: "properti" };
         return (
           <section className="panel" key={pid}>
@@ -161,7 +196,25 @@ export async function Manage({ props, u }: { props: Row[]; u: Row }) {
             <details>
               <summary>Profil dan publikasi</summary>
               <Property p={p} u={u} />
-              <Form op="photo" values={v} label="Simpan foto">
+              {photoRows.map((ph) => (
+                <div key={ph.id}>
+                  <p>
+                    {photoCategoryLabel(String(ph.category))} · {ph.alt}
+                  </p>
+                  <Form
+                    op="delete_photo"
+                    values={{ ...v, fid: Number(ph.id) }}
+                    label="Hapus foto"
+                  />
+                </div>
+              ))}
+              <Form op="photo" values={v} label="Tambah foto">
+                <Select
+                  name="category"
+                  label="Kategori foto"
+                  options={PHOTO_CATEGORIES}
+                  value="kamar"
+                />
                 <label>
                   Foto katalog (PNG atau JPEG, maks. 3 MB)
                   <input
@@ -378,6 +431,11 @@ export async function Booking({ b, staff }: { b: Row; staff: boolean }) {
       <p>
         Harga {money(b.base_price)} · Diskon {money(b.discount_amount)} · Total{" "}
         <strong>{money(b.total_price)}</strong>
+        {b.payment_status && (
+          <>
+            {" · "}Pembayaran: <strong>{paymentStatusLabel(String(b.payment_status))}</strong>
+          </>
+        )}
       </p>
       {waiting && (
         <p>
@@ -385,12 +443,34 @@ export async function Booking({ b, staff }: { b: Row; staff: boolean }) {
           {new Date(Number(b.payment_deadline)).toLocaleString("id-ID", {
             timeZone: "Asia/Jakarta",
           })}{" "}
-          WIB. {transferInfo || "Hubungi pengelola untuk instruksi transfer."}
+          WIB. {transferInfo || "Hubungi pengelola untuk instruksi transfer."}{" "}
+          {b.payment_terms ? String(b.payment_terms) : ""}
         </p>
       )}
       {waiting && b.rejection_reason && (
         <p>Catatan penolakan: {b.rejection_reason}</p>
       )}
+      {status === "batal" && String(b.refund_status) === "pending_transfer" && (
+        <p>
+          Keputusan pengembalian: Disetujui{" "}
+          <strong>{money(b.refund_amount)}</strong> · Status pelaksanaan:{" "}
+          <strong>Belum ditransfer</strong>
+        </p>
+      )}
+      {status === "batal" && String(b.refund_status) === "completed" && (
+        <p>
+          Pengembalian dana selesai: <strong>{money(b.refund_amount)}</strong>{" "}
+          · Ditransfer pada {b.refund_date}
+          {b.refund_processor_name
+            ? " oleh " + String(b.refund_processor_name)
+            : ""}
+        </p>
+      )}
+      {status === "batal" &&
+        b.paid_date &&
+        Number(b.refund_approved || 0) === 0 && (
+          <p>Keputusan pengembalian: Tidak ada pengembalian dana.</p>
+        )}
       {b.proof_mime && <a href={"/api/bukti/" + b.id}>Unduh bukti pembayaran</a>}
       {waiting && !staff && (
         <Form op="proof" values={v} label="Kirim bukti">
@@ -456,16 +536,58 @@ export async function Booking({ b, staff }: { b: Row; staff: boolean }) {
           <Form op="cancel" values={v} label="Konfirmasi pembatalan">
             <Field name="reason" label="Alasan dan keputusan pengembalian" />
             {b.paid_date && (
-              <Field
-                name="refund"
-                label="Dana sudah dikembalikan (Rp)"
-                type="number"
-                value={0}
-              />
+              <>
+                <Select
+                  name="refund_decision"
+                  label="Keputusan pengembalian dana"
+                  options={[
+                    ["approve", "Setujui pengembalian dana (belum ditransfer)"],
+                    ["none", "Tidak ada pengembalian dana"],
+                  ]}
+                  value="approve"
+                />
+                <Field
+                  name="refund"
+                  label="Nominal pengembalian disetujui (Rp)"
+                  type="number"
+                  value={Number(b.total_price)}
+                  required={false}
+                />
+              </>
             )}
           </Form>
         </details>
       )}
+      {staff &&
+        status === "batal" &&
+        String(b.refund_status) === "pending_transfer" && (
+          <details>
+            <summary>Catat pelaksanaan pengembalian dana</summary>
+            <Form
+              op="process_refund"
+              values={v}
+              label="Tandai dana sudah ditransfer"
+            >
+              <Field
+                name="refund_date"
+                label="Tanggal transfer pengembalian"
+                type="date"
+                value={today()}
+              />
+              <Field
+                name="refund"
+                label="Nominal ditransfer (Rp)"
+                type="number"
+                value={Number(b.refund_amount)}
+              />
+              <Field
+                name="notes"
+                label="Catatan transfer / referensi"
+                required={false}
+              />
+            </Form>
+          </details>
+        )}
       {b.type_snapshot && (
         <p>
           {b.type_snapshot} · Tarif disepakati {money(b.rate_snapshot)} /{" "}

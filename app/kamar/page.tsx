@@ -1,16 +1,19 @@
 import Image from "next/image";
 import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
 import {
   all,
   available,
   initDb,
   money,
-  one,
   period,
+  photoCategoryLabel,
   price,
+  safeHttpUrl,
   today,
   unitLabel,
   user,
+  whatsappHref,
 } from "@/lib/db";
 import Form from "@/components/form";
 import SearchBar from "@/components/search";
@@ -26,8 +29,9 @@ export default async function Catalog({
   const q = await searchParams;
   const typeList = await all(
     `SELECT t.id, t.property_id, t.name, t.size_info, t.price, t.billing_unit,
-            p.name AS property, p.facilities, p.address, p.description,
-            p.contact_whatsapp, p.bank_info
+            p.name AS property, p.segment AS property_segment,
+            p.facilities, p.address, p.maps_url, p.description,
+            p.contact_whatsapp, p.bank_info, p.payment_terms
      FROM room_types t
      JOIN properties p ON p.id = t.property_id
      WHERE p.is_published = 1
@@ -43,7 +47,7 @@ export default async function Catalog({
       end = period(start, len, String(t.billing_unit));
   } catch {}
 
-  const [roomsList, a, photo, u] = await Promise.all([
+  const [roomsList, a, photosList, u] = await Promise.all([
     end && t
       ? available(Number(t.property_id), String(t.name), start, end)
       : Promise.resolve([]),
@@ -58,21 +62,27 @@ export default async function Catalog({
         )
       : Promise.resolve(null),
     t
-      ? one(
-          "SELECT alt FROM property_photos WHERE property_id=?",
+      ? all(
+          `SELECT id, category, alt
+           FROM property_photos
+           WHERE property_id=?
+           ORDER BY CASE WHEN category = 'kamar' THEN 0 ELSE 1 END, id ASC`,
           Number(t.property_id),
         )
-      : Promise.resolve(undefined),
+      : Promise.resolve([]),
     user(),
   ]);
+  const photo = photosList[0];
   const unit = t ? unitLabel(String(t.billing_unit)) : "tahun";
-  const contactText = [t?.contact_whatsapp, t?.bank_info]
-    .filter(Boolean)
-    .join(" · ");
+  const mapsUrl = safeHttpUrl(t?.maps_url);
+  const waUrl = whatsappHref(t?.contact_whatsapp);
 
   return (
     <div className="wrap section">
-      <div className="kicker">MUHAM FAMILY KOST</div>
+      <div className="kicker">
+        {String(t?.property_segment || "KOS PUTRA").toUpperCase()} ·{" "}
+        {String(t?.property || "MUHAM FAMILY KOST").toUpperCase()}
+      </div>
       <h1>Katalog kamar</h1>
       <div className="links">
         {typeList.map((x) => (
@@ -93,7 +103,7 @@ export default async function Catalog({
             <Image
               src={
                 photo
-                  ? "/api/foto/" + t.property_id
+                  ? "/api/foto/" + t.property_id + "?foto=" + photo.id
                   : "/images/muham-family-kost-room.jpg"
               }
               alt={String(
@@ -102,19 +112,60 @@ export default async function Catalog({
               )}
               width={1000}
               height={667}
+              unoptimized={Boolean(photo)}
             />
             <div>
-              <div className="kicker">{t.property}</div>
+              <div className="kicker">
+                {String(t.property_segment || "Kos Putra")} · {t.property}
+              </div>
               <h2>{t.name}</h2>
               <p>{t.size_info}</p>
-              <p>{t.facilities}</p>
-              {t.address && <p>{t.address}</p>}
-              {contactText && <p>Kontak pengelola · {contactText}</p>}
+              {t.description && <p>{t.description}</p>}
+              <p>Fasilitas: {t.facilities}</p>
+              {t.address && <p>Alamat: {t.address}</p>}
+              {t.bank_info && <p>Rekening resmi: {t.bank_info}</p>}
+              {t.payment_terms && <p>Ketentuan: {t.payment_terms}</p>}
+              {(mapsUrl || waUrl) && (
+                <p className="links">
+                  {mapsUrl && (
+                    <a
+                      href={mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Lokasi Google Maps <ArrowUpRight size={14} />
+                    </a>
+                  )}
+                  {waUrl && (
+                    <a href={waUrl} target="_blank" rel="noopener noreferrer">
+                      WhatsApp {String(t.contact_whatsapp)}{" "}
+                      <ArrowUpRight size={14} />
+                    </a>
+                  )}
+                </p>
+              )}
               <strong>
                 {money(t.price)} / {unit}
               </strong>
             </div>
           </div>
+          {photosList.length > 1 && (
+            <div className="tiles">
+              {photosList.map((ph) => (
+                <article key={String(ph.id)}>
+                  <Image
+                    src={"/api/foto/" + t.property_id + "?foto=" + ph.id}
+                    alt={String(ph.alt)}
+                    width={600}
+                    height={400}
+                    unoptimized
+                  />
+                  <h3>{photoCategoryLabel(String(ph.category))}</h3>
+                  <p>{ph.alt}</p>
+                </article>
+              ))}
+            </div>
+          )}
           {end ? (
             <div className="panel">
               <h2>Ringkasan sewa</h2>
@@ -124,6 +175,8 @@ export default async function Catalog({
               <p>
                 Harga dasar {money(a.base)} · Potongan {money(a.discount)}
               </p>
+              {t.payment_terms && <p>{t.payment_terms}</p>}
+              {t.bank_info && <p>Transfer ke rekening resmi: {t.bank_info}</p>}
               <h3>Total {money(a.total)}</h3>
               {roomsList.length ? (
                 u ? (

@@ -6,15 +6,21 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { hasCloudinary, uploadToCloudinary } from "@/lib/cloudinary";
 import {
+  PHOTO_CATEGORIES,
   all,
   available,
+  columnAllowsNull,
   digest,
+  encryptSensitive,
   event,
+  hasAdminAccess,
   hash,
   initDb,
   jakartaNow,
   manages,
+  maskIdNumber,
   matches,
+  money,
   normalizeUnit,
   one,
   period,
@@ -22,6 +28,7 @@ import {
   proofsDir,
   refresh,
   run,
+  safeHttpUrl,
   today,
   tx,
   user,
@@ -63,9 +70,15 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
         "DELETE FROM sessions WHERE token=?",
         digest(jar.get("mitra")?.value || ""),
       );
-      jar.delete("mitra");
+      jar.set("mitra", "", {
+        httpOnly: true,
+        sameSite: secureCookie ? "none" : "lax",
+        secure: secureCookie,
+        maxAge: 0,
+        path: "/",
+      });
       dest = "/";
-    } else if (["login", "register", "recover"].includes(op)) {
+    } else if (["login", "register", "recover", "claim_admin"].includes(op)) {
       const email = req("email").toLowerCase(),
         pass = String(f.get("password") || "");
       if (!/^\S+@\S+\.\S+$/.test(email) || pass.length > 256)
@@ -87,9 +100,42 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
         Date.now(),
       );
 
+      if (op === "claim_admin") {
+        if (pass.length < 12) fail("Kata sandi Admin minimal 12 karakter.");
+        const name = req("name");
+        const code = randomBytes(16).toString("hex");
+        await tx(async () => {
+          const existingAdmin = await one(
+            "SELECT id FROM users WHERE role='admin' LIMIT 1",
+          );
+          if (existingAdmin)
+            fail("Akun Admin sudah tersedia. Silakan masuk.");
+          const existingEmail = await one(
+            "SELECT id FROM users WHERE email=?",
+            email,
+          );
+          if (existingEmail)
+            fail("Email sudah terdaftar. Gunakan email lain untuk Admin.");
+          await run(
+            "INSERT INTO users(name,email,password_hash,role,recovery_code,created_at) VALUES(?,?,?,'admin',?,?)",
+            name,
+            email,
+            hash(pass),
+            digest(code),
+            jakartaNow(),
+          );
+        });
+        return {
+          success:
+            "Akun Admin pertama dibuat. Simpan kode pemulihan ini di tempat aman, lalu masuk: " +
+            code,
+        };
+      }
+
       const account = await one("SELECT * FROM users WHERE email=?", email);
 
       if (op === "register") {
+        if (account) fail("Email sudah digunakan.");
         if (pass.length < 10) fail("Gunakan minimal 10 karakter.");
         const code = randomBytes(16).toString("hex");
         await run(
@@ -189,6 +235,7 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
       let uploadedMedia:
         | { url: string | null; publicId: string | null; safeName: string }
         | undefined;
+      let photoCategory = "kamar";
 
       if (op === "photo") {
         if (!preManager) fail("Akses ditolak.");
@@ -196,12 +243,24 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
         if (!mime.startsWith("image/"))
           fail("Pilih foto dalam format PNG atau JPEG.");
         req("alt");
+        const allowedCategories = PHOTO_CATEGORIES.map(([k]) => k);
+        const cat = s("category") || "kamar";
+        if (!allowedCategories.includes(cat))
+          fail("Pilih kategori foto yang valid.");
+        photoCategory = cat;
+
+        const existingCount = await one(
+          "SELECT count(*) n FROM property_photos WHERE property_id=?",
+          preProp.id,
+        );
+        if (Number(existingCount?.n ?? 0) >= 12)
+          fail("Maksimal 12 foto per properti. Hapus foto lama terlebih dahulu.");
+
         if (hasCloudinary()) {
           const uploaded = await uploadToCloudinary(fileBuffer!, {
             folder: "muham-family-kost/properties",
-            publicId: `property-${Number(preProp.id)}`,
+            publicId: `property-${Number(preProp.id)}-${cat}-${randomBytes(6).toString("hex")}`,
             mime,
-            overwrite: true,
           });
           uploadedMedia = {
             url: uploaded.url,
@@ -224,9 +283,10 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           !preProp ||
           Number(preBooking.pid) !== Number(preProp.id) ||
           Number(preBooking.customer_id) !== Number(u.id) ||
-          String(preBooking.status) !== "menunggu_bayar"
+          String(preBooking.status) !== "menunggu_bayar" ||
+          Number(preBooking.payment_deadline) <= Date.now()
         )
-          fail("Akses ditolak.");
+          fail("Tenggat pembayaran berakhir atau akses ditolak.");
 
         const ext =
           mime === "image/png"
@@ -272,7 +332,7 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           if (!manager) fail("Akses ditolak.");
         };
         const admin = () => {
-          if (userRole !== "admin") fail("Akses ditolak.");
+          if (!hasAdminAccess(u)) fail("Akses ditolak.");
         };
 
         if (op === "photo") {
@@ -281,25 +341,135 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           if (!mime.startsWith("image/"))
             fail("Pilih foto dalam format PNG atau JPEG.");
           await run(
-            `INSERT INTO property_photos(property_id,content,mime,alt,url,public_id) VALUES(?,?,?,?,?,?)
-             ON CONFLICT(property_id) DO UPDATE SET
-               content=excluded.content,
-               mime=excluded.mime,
-               alt=excluded.alt,
-               url=excluded.url,
-               public_id=excluded.public_id`,
+            `INSERT INTO property_photos(property_id,category,content,mime,alt,url,public_id,created_at)
+             VALUES(?,?,?,?,?,?,?,?)`,
             p.id,
+            photoCategory,
             uploadedMedia?.url ? Buffer.alloc(0) : fileBuffer!,
             mime,
             req("alt"),
             uploadedMedia?.url ?? null,
             uploadedMedia?.publicId ?? null,
+            jakartaNow(),
+          );
+        } else if (op === "delete_photo") {
+          staff();
+          if (!p) fail("Properti tidak ditemukan.");
+          const fid = n("fid", 1);
+          await run(
+            "DELETE FROM property_photos WHERE id=? AND property_id=?",
+            fid,
+            p.id,
           );
         } else if (op === "profile") {
           await run(
             "UPDATE users SET name=? WHERE id=?",
             req("name"),
             Number(u.id),
+          );
+        } else if (op === "apply_owner") {
+          if (userRole !== "customer")
+            fail("Hanya akun Customer yang dapat mengajukan akses Pemilik.");
+          const existingPending = await one(
+            "SELECT id FROM owner_applications WHERE user_id=? AND status='pending'",
+            Number(u.id),
+          );
+          if (existingPending)
+            fail("Pengajuan Anda sedang menunggu persetujuan Admin.");
+          const fullName = req("full_name");
+          const phone = req("phone");
+          const idNumber = req("id_number");
+          const propertyName = req("property_name");
+          const propertyAddress = req("property_address");
+          const notes = s("notes");
+          if (phone.length < 8 || idNumber.length < 8)
+            fail("Periksa nomor telepon dan nomor identitas (minimal 8 karakter).");
+
+          const nowIso = jakartaNow();
+          const maskedId = maskIdNumber(idNumber);
+          const encryptedId = encryptSensitive(idNumber);
+          await run(
+            `INSERT INTO owner_applications(user_id,full_name,phone,id_number,id_number_masked,property_name,property_address,notes,status,created_at)
+             VALUES(?,?,?,?,?,?,?,?,'pending',?)`,
+            Number(u.id),
+            fullName,
+            phone,
+            encryptedId,
+            maskedId,
+            propertyName,
+            propertyAddress,
+            notes,
+            nowIso,
+          );
+          const admins = await all(
+            "SELECT id FROM users WHERE role IN ('admin','pemilik')",
+          );
+          for (const a of admins) {
+            await run(
+              "INSERT INTO notifications(user_id,title,message,created_at) VALUES(?,?,?,?)",
+              Number(a.id),
+              "Pengajuan Pemilik baru",
+              `${fullName} (${propertyName}) menunggu verifikasi pengelola`,
+              nowIso,
+            );
+          }
+        } else if (op === "approve_owner" || op === "reject_owner") {
+          admin();
+          const aid = n("aid", 1);
+          const appRow = await one(
+            "SELECT * FROM owner_applications WHERE id=? AND status='pending'",
+            aid,
+          );
+          if (!appRow) fail("Pengajuan tidak ditemukan atau sudah diproses.");
+          const nowIso = jakartaNow();
+          if (op === "approve_owner") {
+            await run(
+              "UPDATE owner_applications SET status='approved', id_number='[DIHAPUS]', reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+              Number(u.id),
+              nowIso,
+              s("reason"),
+              aid,
+            );
+            await run(
+              "UPDATE users SET role='pemilik' WHERE id=?",
+              Number(appRow.user_id),
+            );
+            await run(
+              "INSERT INTO booking_history(booking_id,event,actor_id,created_at) VALUES(NULL,?,?,?)",
+              "Pengajuan Pemilik disetujui untuk akun " + appRow.user_id,
+              Number(u.id),
+              nowIso,
+            );
+            await run(
+              "INSERT INTO notifications(user_id,title,message,created_at) VALUES(?,?,?,?)",
+              Number(appRow.user_id),
+              "Pengajuan Pemilik disetujui",
+              `Akun Anda kini berperan sebagai Pemilik dengan akses pengelolaan penuh.`,
+              nowIso,
+            );
+          } else {
+            const reason = req("reason");
+            await run(
+              "UPDATE owner_applications SET status='rejected', id_number='[DIHAPUS]', reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+              Number(u.id),
+              nowIso,
+              reason,
+              aid,
+            );
+            await run(
+              "INSERT INTO notifications(user_id,title,message,created_at) VALUES(?,?,?,?)",
+              Number(appRow.user_id),
+              "Pengajuan Pemilik ditolak",
+              "Alasan: " + reason,
+              nowIso,
+            );
+          }
+        } else if (op === "purge_owner_id") {
+          admin();
+          const aid = n("aid", 1);
+          await run(
+            "UPDATE owner_applications SET id_number='[DIHAPUS]' WHERE id=?",
+            aid,
           );
         } else if (op === "seen") {
           await run(
@@ -326,24 +496,36 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           );
         } else if (op === "property") {
           if (p) staff();
-          else if (!["admin", "pemilik"].includes(userRole))
-            fail("Akses ditolak.");
-          const owner = userRole === "admin" ? n("owner") : Number(u.id);
-          if (owner) {
+          else admin();
+          const ownerNum = hasAdminAccess(u) ? n("owner", 0) : Number(u.id);
+          if (ownerNum > 0) {
             const ownerCheck = await one(
               "SELECT id FROM users WHERE id=? AND role IN ('pemilik','admin')",
-              owner,
+              ownerNum,
             );
             if (!ownerCheck) fail("Pemilik tidak valid.");
           }
+          const ownerNullable = await columnAllowsNull("properties", "owner_id");
+          const owner =
+            ownerNum > 0 ? ownerNum : ownerNullable ? null : 0;
           if (!["Kos", "Hotel", "Penginapan"].includes(req("kind")))
             fail("Pilih jenis properti yang valid.");
+          const segment = s("segment") || "Kos Putra";
+          if (!["Kos Putra", "Kos Putri", "Kos Campur", "Umum"].includes(segment))
+            fail("Pilih kategori penghuni yang valid.");
+          const rawMaps = s("maps_url");
+          const mapsUrl = rawMaps ? safeHttpUrl(rawMaps) : "";
+          if (rawMaps && !mapsUrl)
+            fail("Tautan Google Maps harus diawali http:// atau https://.");
           const name = req("name");
           const kind = req("kind");
           const address = s("address");
           const description = s("description");
           const contact = s("contact_whatsapp");
           const bankInfo = s("bank_info");
+          const paymentTerms =
+            s("payment_terms") ||
+            "Wajib pembayaran penuh 100% melalui transfer ke rekening resmi sebelum batas waktu 24 jam.";
           const facilities = req("facilities");
           const reminder = n("reminder");
           const published = s("published") === "on" ? 1 : 0;
@@ -351,14 +533,17 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           if (p) {
             await run(
               `UPDATE properties
-               SET name=?, kind=?, address=?, description=?, contact_whatsapp=?, bank_info=?, owner_id=?, is_published=?, facilities=?, reminder_days=?
+               SET name=?, kind=?, segment=?, address=?, maps_url=?, description=?, contact_whatsapp=?, bank_info=?, payment_terms=?, owner_id=?, is_published=?, facilities=?, reminder_days=?
                WHERE id=?`,
               name,
               kind,
+              segment,
               address,
+              mapsUrl,
               description,
               contact,
               bankInfo,
+              paymentTerms,
               owner,
               published,
               facilities,
@@ -367,15 +552,18 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
             );
           } else {
             await run(
-              `INSERT INTO properties(owner_id,name,kind,address,description,contact_whatsapp,bank_info,facilities,is_published,reminder_days,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+              `INSERT INTO properties(owner_id,name,kind,segment,address,maps_url,description,contact_whatsapp,bank_info,payment_terms,facilities,is_published,reminder_days,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
               owner,
               name,
               kind,
+              segment,
               address,
+              mapsUrl,
               description,
               contact,
               bankInfo,
+              paymentTerms,
               facilities,
               published,
               reminder,
@@ -567,10 +755,14 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
 
           const bookingCode = "KM-" + randomUUID().slice(0, 12);
           const status = op === "book" ? "menunggu_bayar" : "checkin";
-          const uidVal = op === "book" ? Number(u.id) : 0;
+          const custNullable = await columnAllowsNull("bookings", "customer_id");
+          const uidVal =
+            op === "book" ? Number(u.id) : custNullable ? null : 0;
           const residentName =
             op === "book" ? String(u.name) : req("resident");
           const deadline = Date.now() + 86400000;
+          const createdDay = today();
+          const nowIso = jakartaNow();
 
           const res = await run(
             `INSERT INTO bookings(
@@ -592,14 +784,40 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
             t.name,
             status,
             deadline,
-            today(),
+            createdDay,
           );
-          if (op === "migrate") {
+          const bookingId = Number(res.lastInsertRowid);
+
+          if (op === "book") {
+            await run(
+              "INSERT INTO payments(booking_id,amount,status,created_at) VALUES(?,?,'pending',?)",
+              bookingId,
+              a.total,
+              nowIso,
+            );
+          } else {
             await run("UPDATE rooms SET status='dihuni' WHERE id=?", rid);
+            await run(
+              "INSERT INTO payments(booking_id,amount,status,paid_date,notes,created_at) VALUES(?,?,'verified',?,'Migrasi penghuni lama',?)",
+              bookingId,
+              a.total,
+              start,
+              nowIso,
+            );
+            await run(
+              `INSERT INTO stays(booking_id,room_id,resident_name,check_in_date,planned_end_date,status,created_at)
+               VALUES(?,?,?,?,?,'active',?)`,
+              bookingId,
+              rid,
+              residentName,
+              start,
+              end,
+              nowIso,
+            );
           }
           await event(
             {
-              id: Number(res.lastInsertRowid),
+              id: bookingId,
               booking_code: bookingCode,
               customer_id: uidVal,
               room_id: rid,
@@ -630,14 +848,15 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
           const bookingRef = {
             id: Number(b.id),
             booking_code: String(b.booking_code),
-            customer_id: Number(b.customer_id),
+            customer_id: b.customer_id ? Number(b.customer_id) : null,
             room_id: Number(b.room_id),
           };
 
           if (
             op === "proof" &&
             Number(b.customer_id) === Number(u.id) &&
-            nextStatus === "menunggu_bayar"
+            nextStatus === "menunggu_bayar" &&
+            Number(b.payment_deadline) > Date.now()
           ) {
             await run(
               `INSERT INTO payment_proofs(booking_id,file_path,mime,uploaded_at,url,public_id,content)
@@ -650,6 +869,10 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
               uploadedMedia?.publicId ?? null,
               null,
             );
+            await run(
+              "UPDATE payments SET status='submitted' WHERE booking_id=?",
+              b.id,
+            );
             nextStatus = "menunggu_verifikasi";
             title = "Bukti transfer diunggah";
             msg = "Menunggu verifikasi";
@@ -658,24 +881,122 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
             (["menunggu_bayar", "menunggu_verifikasi"].includes(nextStatus) ||
               (manager && nextStatus === "lunas"))
           ) {
-            const refund = b.paid_date ? n("refund") : 0;
-            if (refund > Number(b.total_price))
-              fail("Pengembalian melebihi pembayaran.");
             const reason = req("reason");
+            const isPaid = Boolean(b.paid_date);
+            let refundApproved = 0;
+            let refundAmount = 0;
+            let nextPaymentStatus = "cancelled";
+            let nextRefundStatus = "none";
+
+            if (isPaid) {
+              const decision = s("refund_decision");
+              const rawRefund = s("refund") ? n("refund", 0) : 0;
+              if (decision === "none") {
+                refundApproved = 0;
+                refundAmount = 0;
+              } else {
+                if (rawRefund > Number(b.total_price))
+                  fail("Pengembalian melebihi pembayaran.");
+                if (decision === "approve" && rawRefund <= 0)
+                  fail("Masukkan nominal pengembalian yang disetujui.");
+                if (rawRefund > 0) {
+                  refundApproved = 1;
+                  refundAmount = rawRefund;
+                  nextPaymentStatus = "refund_pending";
+                  nextRefundStatus = "pending_transfer";
+                }
+              }
+            }
+
             await run(
-              "UPDATE bookings SET refund_amount=?, refund_date=?, rejection_reason=? WHERE id=?",
-              refund,
-              b.paid_date ? today() : null,
+              "UPDATE bookings SET refund_amount=?, refund_date=NULL, rejection_reason=? WHERE id=?",
+              refundAmount,
+              reason,
+              b.id,
+            );
+            await run(
+              `UPDATE payments
+               SET status = ?,
+                   refund_approved = ?,
+                   refund_amount = ?,
+                   refund_status = ?,
+                   refund_date = NULL,
+                   refund_processed_by = NULL,
+                   notes = ?
+               WHERE booking_id = ?`,
+              nextPaymentStatus,
+              refundApproved,
+              refundAmount,
+              nextRefundStatus,
               reason,
               b.id,
             );
             nextStatus = "batal";
             title = "Pesanan dibatalkan";
-            msg = "Dibatalkan · " + reason;
+            msg =
+              refundApproved && refundAmount > 0
+                ? `Dibatalkan · Pengembalian disetujui ${money(refundAmount)} (belum ditransfer) · ${reason}`
+                : isPaid
+                  ? `Dibatalkan · Tanpa pengembalian dana · ${reason}`
+                  : `Dibatalkan · ${reason}`;
+          } else if (op === "process_refund") {
+            staff();
+            if (nextStatus !== "batal")
+              fail("Pengembalian dana hanya berlaku untuk pesanan yang dibatalkan.");
+            const payRow = await one(
+              "SELECT * FROM payments WHERE booking_id=?",
+              b.id,
+            );
+            if (
+              !payRow ||
+              Number(payRow.refund_approved) !== 1 ||
+              String(payRow.refund_status) !== "pending_transfer"
+            )
+              fail("Tidak ada pengembalian dana yang menunggu transfer.");
+            const execDate = s("refund_date") || today();
+            const parsedDate = new Date(execDate + "T00:00:00Z");
+            if (
+              !/^\d{4}-\d{2}-\d{2}$/.test(execDate) ||
+              !Number.isFinite(+parsedDate) ||
+              parsedDate.toISOString().slice(0, 10) !== execDate
+            )
+              fail("Tanggal transfer pengembalian tidak valid.");
+            const actualRefund = s("refund")
+              ? n("refund", 1)
+              : Number(payRow.refund_amount);
+            if (actualRefund > Number(b.total_price))
+              fail("Nominal pengembalian melebihi pembayaran.");
+            const transferNote = s("notes");
+
+            await run(
+              `UPDATE payments
+               SET status='refunded',
+                   refund_status='completed',
+                   refund_amount=?,
+                   refund_date=?,
+                   refund_processed_by=?,
+                   notes=CASE WHEN ? != '' THEN ? ELSE notes END
+               WHERE booking_id=?`,
+              actualRefund,
+              execDate,
+              Number(u.id),
+              transferNote,
+              transferNote,
+              b.id,
+            );
+            await run(
+              "UPDATE bookings SET refund_amount=?, refund_date=? WHERE id=?",
+              actualRefund,
+              execDate,
+              b.id,
+            );
+            title = "Pengembalian dana selesai";
+            msg = `Dana ${money(actualRefund)} ditransfer pada ${execDate} oleh ${String(u.name)}`;
           } else {
             staff();
             if (op === "approve" && nextStatus === "menunggu_verifikasi") {
               const nowIso = jakartaNow();
+              const paidDay = today();
               await run(
                 "UPDATE payment_proofs SET verified_by=?, verified_at=? WHERE booking_id=? AND verified_at IS NULL",
                 Number(u.id),
@@ -684,7 +1005,14 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
               );
               await run(
                 "UPDATE bookings SET paid_date=?, rejection_reason=NULL WHERE id=?",
-                today(),
+                paidDay,
+                b.id,
+              );
+              await run(
+                "UPDATE payments SET status='verified', paid_date=?, verified_by=?, verified_at=?, notes='' WHERE booking_id=?",
+                paidDay,
+                Number(u.id),
+                nowIso,
                 b.id,
               );
               nextStatus = "lunas";
@@ -701,6 +1029,11 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
                 reason,
                 b.id,
               );
+              await run(
+                "UPDATE payments SET status='rejected', notes=? WHERE booking_id=?",
+                reason,
+                b.id,
+              );
               nextStatus = "menunggu_bayar";
               title = "Bukti pembayaran ditolak";
               msg = "Menunggu pembayaran · " + reason;
@@ -712,13 +1045,29 @@ export async function submit(_: Result, f: FormData): Promise<Result> {
             ) {
               nextStatus = "checkin";
               await run("UPDATE rooms SET status='dihuni' WHERE id=?", b.room_id);
+              await run(
+                `INSERT OR IGNORE INTO stays(booking_id,room_id,resident_name,check_in_date,planned_end_date,status,created_at)
+                 VALUES(?,?,?,?,?,'active',?)`,
+                b.id,
+                b.room_id,
+                b.resident_name,
+                today(),
+                b.end_date,
+                jakartaNow(),
+              );
               title = "Check-in penghuni";
               msg = "Dihuni";
             } else if (op === "out" && nextStatus === "checkin") {
               nextStatus = "checkout";
+              const nowIso = jakartaNow();
               await run(
                 "UPDATE guest_logs SET check_out_time=? WHERE booking_id=? AND check_out_time IS NULL",
-                jakartaNow(),
+                nowIso,
+                b.id,
+              );
+              await run(
+                "UPDATE stays SET status='completed', check_out_date=? WHERE booking_id=? AND status='active'",
+                today(),
                 b.id,
               );
               await run(

@@ -4,8 +4,10 @@ import Form from "@/components/form";
 import { Field, Select, Manage, Booking } from "@/components/manage";
 import {
   all,
+  hasAdminAccess,
   initDb,
   money,
+  one,
   refresh,
   roleLabel,
   statusFromLabel,
@@ -28,14 +30,14 @@ export default async function Account({
 
   const q = await searchParams;
   const role = String(u.role).toLowerCase();
-  const staff = role !== "customer";
+  const staff = hasAdminAccess(u);
   const tab = q.tab || (staff ? "laporan" : "pesanan");
   const tabs = [
     ...(staff ? ["laporan", "properti", "penghuni"] : []),
     "pesanan",
     "notifikasi",
     "profil",
-    ...(role === "admin" ? ["pengguna"] : []),
+    ...(staff ? ["pengguna"] : []),
   ];
 
   const from = q.from || "0000-00-00",
@@ -43,9 +45,7 @@ export default async function Account({
     date = q.date || today();
 
   const allProps = await all("SELECT * FROM properties ORDER BY id");
-  const userProps = allProps.filter(
-    (p) => role === "admin" || Number(p.owner_id) === Number(u.id),
-  );
+  const userProps = staff ? allProps : [];
 
   const scopedBookings = await all(
     `SELECT b.id AS db_id,
@@ -65,12 +65,17 @@ export default async function Account({
             b.created_at,
             b.paid_date,
             b.rejection_reason,
-            b.refund_amount,
-            b.refund_date,
+            COALESCE(pay.refund_amount, b.refund_amount) AS refund_amount,
+            COALESCE(pay.refund_date, b.refund_date) AS refund_date,
+            pay.status AS payment_status,
+            pay.refund_approved,
+            pay.refund_status,
+            rfu.name AS refund_processor_name,
             b.resident_name,
             pp.mime AS proof_mime,
             p.contact_whatsapp,
             p.bank_info,
+            p.payment_terms,
             p.name AS property,
             p.id AS pid,
             p.owner_id,
@@ -78,14 +83,14 @@ export default async function Account({
      FROM bookings b
      JOIN rooms r ON r.id = b.room_id
      JOIN properties p ON p.id = r.property_id
+     LEFT JOIN payments pay ON pay.booking_id = b.id
+     LEFT JOIN users rfu ON rfu.id = pay.refund_processed_by
      LEFT JOIN payment_proofs pp ON pp.id = (
        SELECT id FROM payment_proofs WHERE booking_id = b.id ORDER BY id DESC LIMIT 1
      )
-     WHERE (?='admin' OR (?='pemilik' AND p.owner_id=?) OR (?='customer' AND b.customer_id=?))
+     WHERE (? IN ('admin','pemilik') OR (?='customer' AND b.customer_id=?))
      ORDER BY b.id DESC`,
     role,
-    role,
-    Number(u.id),
     role,
     Number(u.id),
   );
@@ -110,13 +115,39 @@ export default async function Account({
     return paidDay >= from && paidDay <= to;
   });
 
-  const returned = scoped
-    .filter((b) => {
-      if (!b.refund_date) return false;
-      const refundDay = String(b.refund_date).slice(0, 10);
-      return refundDay >= from && refundDay <= to;
-    })
-    .reduce((s, b) => s + Number(b.refund_amount || 0), 0);
+  const reportAgg = staff
+    ? await one(
+        `SELECT
+           COALESCE(SUM(CASE WHEN pay.paid_date IS NOT NULL AND substr(pay.paid_date,1,10) BETWEEN ? AND ? THEN pay.amount ELSE 0 END), 0) AS total_received,
+           COALESCE(SUM(CASE WHEN pay.refund_status = 'completed' AND pay.refund_date IS NOT NULL AND substr(pay.refund_date,1,10) BETWEEN ? AND ? THEN pay.refund_amount ELSE 0 END), 0) AS total_refunded,
+           COALESCE(SUM(CASE WHEN pay.refund_status = 'pending_transfer' THEN pay.refund_amount ELSE 0 END), 0) AS pending_refund,
+           COALESCE(AVG(CASE WHEN pay.paid_date IS NOT NULL AND substr(pay.paid_date,1,10) BETWEEN ? AND ? THEN pay.amount END), 0) AS avg_payment,
+           COALESCE(MIN(CASE WHEN pay.paid_date IS NOT NULL AND substr(pay.paid_date,1,10) BETWEEN ? AND ? THEN pay.amount END), 0) AS min_payment,
+           COALESCE(MAX(CASE WHEN pay.paid_date IS NOT NULL AND substr(pay.paid_date,1,10) BETWEEN ? AND ? THEN pay.amount END), 0) AS max_payment
+         FROM bookings b
+         JOIN rooms r ON r.id = b.room_id
+         LEFT JOIN payments pay ON pay.booking_id = b.id
+         WHERE (? = '' OR r.property_id = ?)`,
+        from,
+        to,
+        from,
+        to,
+        from,
+        to,
+        from,
+        to,
+        from,
+        to,
+        q.pid || "",
+        Number(q.pid || 0),
+      )
+    : undefined;
+  const totalReceived = Number(reportAgg?.total_received ?? 0);
+  const returned = Number(reportAgg?.total_refunded ?? 0);
+  const pendingRefund = Number(reportAgg?.pending_refund ?? 0);
+  const avgPayment = Math.round(Number(reportAgg?.avg_payment ?? 0));
+  const minPayment = Number(reportAgg?.min_payment ?? 0);
+  const maxPayment = Number(reportAgg?.max_payment ?? 0);
 
   const allScopedRooms = (await all("SELECT * FROM rooms ORDER BY room_number")).filter(
     (r) =>
@@ -151,14 +182,32 @@ export default async function Account({
   );
   const availableCount = Math.max(0, roomsList.length - occupied.length);
 
-  const notes = await all(
-    "SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC",
-    Number(u.id),
-  );
-  const allUsers =
-    role === "admin"
-      ? await all("SELECT id, name, email, role FROM users ORDER BY id")
-      : [];
+  const [notes, allUsers, myOwnerApps, ownerApps] = await Promise.all([
+    all(
+      "SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC",
+      Number(u.id),
+    ),
+    staff
+      ? all("SELECT id, name, email, role FROM users ORDER BY id")
+      : Promise.resolve([]),
+    role === "customer"
+      ? all(
+          "SELECT * FROM owner_applications WHERE user_id=? ORDER BY id DESC LIMIT 1",
+          Number(u.id),
+        )
+      : Promise.resolve([]),
+    staff
+      ? all(
+          `SELECT oa.id, oa.user_id, oa.full_name, oa.phone, oa.id_number, oa.id_number_masked,
+                  oa.property_name, oa.property_address, oa.notes, oa.status,
+                  oa.review_note, oa.created_at, u.email
+           FROM owner_applications oa
+           JOIN users u ON u.id = oa.user_id
+           ORDER BY CASE WHEN oa.status = 'pending' THEN 0 ELSE 1 END, oa.id DESC`,
+        )
+      : Promise.resolve([]),
+  ]);
+  const myOwnerApp = myOwnerApps[0];
 
   return (
     <div className="wrap section">
@@ -262,15 +311,19 @@ export default async function Account({
               ["Pesanan", filtered.length],
               [
                 "Penerimaan",
-                money(paid.reduce((s, b) => s + Number(b.total_price), 0)),
+                money(totalReceived),
               ],
-              ["Pengembalian", money(returned)],
+              ["Pengembalian ditransfer", money(returned)],
+              ["Pengembalian tertunda", money(pendingRefund)],
               [
                 "Penerimaan bersih",
-                money(
-                  paid.reduce((s, b) => s + Number(b.total_price), 0) -
-                    returned,
-                ),
+                money(totalReceived - returned),
+              ],
+              [
+                "Rata-rata / rentang bayar",
+                avgPayment
+                  ? `${money(avgPayment)} (${money(minPayment)} – ${money(maxPayment)})`
+                  : "Belum ada transaksi",
               ],
             ].map(([l, v]) => (
               <article key={String(l)}>
@@ -360,30 +413,131 @@ export default async function Account({
           <Form op="profile" values={{ tab }} label="Simpan profil">
             <Field name="name" label="Nama" value={u.name} />
           </Form>
+          {role === "customer" && (
+            <details>
+              <summary>Ajukan akses Pemilik properti</summary>
+              {myOwnerApp?.status === "pending" ? (
+                <p>
+                  Pengajuan Pemilik untuk{" "}
+                  <strong>{myOwnerApp.property_name}</strong> sedang menunggu
+                  verifikasi Admin.
+                </p>
+              ) : (
+                <>
+                  {myOwnerApp?.status === "rejected" && (
+                    <p className="err">
+                      Pengajuan sebelumnya ditolak:{" "}
+                      {myOwnerApp.review_note || "Periksa kelengkapan data."}
+                    </p>
+                  )}
+                  <p>
+                    Nomor identitas dienkripsi saat disimpan, disamarkan pada
+                    tampilan peninjau, dan dihapus otomatis setelah pengajuan
+                    diproses atau maksimal 30 hari.
+                  </p>
+                  <Form
+                    op="apply_owner"
+                    values={{ tab }}
+                    label="Kirim pengajuan Pemilik"
+                  >
+                    <Field
+                      name="full_name"
+                      label="Nama lengkap sesuai identitas"
+                      value={u.name}
+                    />
+                    <Field name="phone" label="Nomor WhatsApp aktif" />
+                    <Field
+                      name="id_number"
+                      label="Nomor identitas (KTP / NIK)"
+                    />
+                    <Field name="property_name" label="Nama properti / kos" />
+                    <Field
+                      name="property_address"
+                      label="Alamat lengkap properti"
+                    />
+                    <Field
+                      name="notes"
+                      label="Catatan verifikasi"
+                      required={false}
+                    />
+                  </Form>
+                </>
+              )}
+            </details>
+          )}
           <Form op="logout" label="Keluar akun" />
         </div>
       )}
-      {tab === "pengguna" &&
-        role === "admin" &&
-        allUsers.map((a) => (
-          <details key={a.id}>
-            <summary>
-              {a.name} · {a.email} · {roleLabel(String(a.role))}
-            </summary>
-            <Form op="role" values={{ uid: Number(a.id), tab }} label="Ubah peran">
-              <Select
-                name="role"
-                label="Peran"
-                options={[
-                  ["customer", "Customer"],
-                  ["pemilik", "Pemilik"],
-                  ["admin", "Admin"],
-                ]}
-                value={String(a.role)}
-              />
-            </Form>
-          </details>
-        ))}
+      {tab === "pengguna" && staff && (
+        <>
+          {ownerApps.map((oa) => (
+            <details key={"app-" + oa.id}>
+              <summary>
+                Pengajuan Pemilik · {oa.full_name} ({oa.property_name}) ·{" "}
+                {oa.status === "pending"
+                  ? "Menunggu persetujuan"
+                  : oa.status === "approved"
+                    ? "Disetujui"
+                    : "Ditolak"}
+              </summary>
+              <p>
+                {oa.email} · WA {oa.phone} · Identitas{" "}
+                {oa.id_number_masked || "••••••••"}{" "}
+                {oa.id_number === "[DIHAPUS]" ? "(data penuh telah dihapus)" : ""}
+              </p>
+              <p>Alamat properti: {oa.property_address}</p>
+              {oa.notes && <p>Catatan: {oa.notes}</p>}
+              {oa.review_note && <p>Catatan peninjauan: {oa.review_note}</p>}
+              {oa.status === "pending" && (
+                <>
+                  <Form
+                    op="approve_owner"
+                    values={{ aid: Number(oa.id), tab }}
+                    label="Setujui menjadi Pemilik"
+                  />
+                  <Form
+                    op="reject_owner"
+                    values={{ aid: Number(oa.id), tab }}
+                    label="Tolak pengajuan"
+                  >
+                    <Field name="reason" label="Alasan penolakan" />
+                  </Form>
+                </>
+              )}
+              {oa.id_number !== "[DIHAPUS]" && (
+                <Form
+                  op="purge_owner_id"
+                  values={{ aid: Number(oa.id), tab }}
+                  label="Hapus data identitas"
+                />
+              )}
+            </details>
+          ))}
+          {allUsers.map((a) => (
+            <details key={a.id}>
+              <summary>
+                {a.name} · {a.email} · {roleLabel(String(a.role))}
+              </summary>
+              <Form
+                op="role"
+                values={{ uid: Number(a.id), tab }}
+                label="Ubah peran"
+              >
+                <Select
+                  name="role"
+                  label="Peran"
+                  options={[
+                    ["customer", "Customer"],
+                    ["pemilik", "Pemilik"],
+                    ["admin", "Admin"],
+                  ]}
+                  value={String(a.role)}
+                />
+              </Form>
+            </details>
+          ))}
+        </>
+      )}
     </div>
   );
 }

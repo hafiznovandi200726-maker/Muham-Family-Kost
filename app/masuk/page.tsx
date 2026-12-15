@@ -1,26 +1,56 @@
 import Form from "@/components/form";
+import { initDb, one } from "@/lib/db";
 import Link from "next/link";
+
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Akses akun" };
+
 export default async function Login({
   searchParams,
 }: {
   searchParams: Promise<{ mode?: string; next?: string }>;
 }) {
-  const { mode, next } = await searchParams;
+  await initDb();
+  const [{ mode, next }, existingAdmin] = await Promise.all([
+    searchParams,
+    one("SELECT id FROM users WHERE role='admin' LIMIT 1"),
+  ]);
+  const hasAdmin = Boolean(existingAdmin);
   const reg = mode === "daftar",
     rec = mode === "pulihkan",
-    title = reg ? "Buat akun" : rec ? "Pulihkan akun" : "Masuk akun";
+    adminSetup = mode === "admin" && !hasAdmin,
+    op = adminSetup
+      ? "claim_admin"
+      : reg
+        ? "register"
+        : rec
+          ? "recover"
+          : "login",
+    title = adminSetup
+      ? "Buat Admin pertama"
+      : reg
+        ? "Buat akun"
+        : rec
+          ? "Pulihkan akun"
+          : "Masuk akun";
+
   return (
     <div className="wrap section">
       <section className="panel login">
         <div className="kicker">MUHAM FAMILY KOST</div>
         <h1>{title}</h1>
+        {adminSetup && (
+          <p>
+            Belum ada akun Admin terdaftar. Buat akun Admin pertama di sini
+            (formulir ini otomatis terkunci setelah Admin dibuat).
+          </p>
+        )}
         <Form
-          op={reg ? "register" : rec ? "recover" : "login"}
-          label={title}
+          op={op}
+          label={adminSetup ? "Buat akun Admin" : title}
           values={{ next: next || "" }}
         >
-          {reg && (
+          {(reg || adminSetup) && (
             <label>
               Nama lengkap
               <input name="name" autoComplete="name" required />
@@ -41,8 +71,10 @@ export default async function Login({
             <input
               type="password"
               name="password"
-              minLength={reg || rec ? 10 : 1}
-              autoComplete={reg || rec ? "new-password" : "current-password"}
+              minLength={adminSetup ? 12 : reg || rec ? 10 : 1}
+              autoComplete={
+                reg || rec || adminSetup ? "new-password" : "current-password"
+              }
               required
             />
           </label>
@@ -52,6 +84,7 @@ export default async function Login({
             ["", "Masuk"],
             ["daftar", "Daftar Customer"],
             ["pulihkan", "Pulihkan akses"],
+            ...(!hasAdmin ? [["admin", "Siapkan Admin pertama"]] : []),
           ].map(([m, l]) => (
             <Link
               key={l}

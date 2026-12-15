@@ -1,4 +1,4 @@
-import Gallery from "@/components/gallery";
+import Gallery, { type GalleryPhoto } from "@/components/gallery";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -10,41 +10,113 @@ import {
   KeyRound,
   Banknote,
   Droplets,
-  Sparkles,
+  BrushCleaning,
   Wrench,
   ShieldCheck,
   Cctv,
+  Bath,
+  Utensils,
+  Sun,
+  CircleParking,
+  Zap,
+  Wifi,
 } from "lucide-react";
 import SearchBar from "@/components/search";
-import { initDb, money, one, unitLabel } from "@/lib/db";
+import {
+  all,
+  initDb,
+  money,
+  one,
+  photoCategoryLabel,
+  safeHttpUrl,
+  unitLabel,
+  whatsappHref,
+} from "@/lib/db";
+
+export const dynamic = "force-dynamic";
 
 const facilities = [
-  [Droplets, "Air bersih", "Pasokan air untuk kebutuhan harian."],
-  [Sparkles, "Kebersihan", "Biaya kebersihan sudah termasuk sewa."],
-  [Wrench, "Perbaikan kamar", "Dukungan perbaikan selama masa tinggal."],
-  [ShieldCheck, "Keamanan", "Layanan keamanan di lingkungan kos."],
-  [Cctv, "CCTV", "Pemantauan area bersama."],
+  [["air"], Droplets, "Air bersih", "Pasokan air bersih untuk kebutuhan harian."],
+  [["kebersihan"], BrushCleaning, "Kebersihan", "Kebersihan lingkungan sudah termasuk sewa."],
+  [["perbaikan"], Wrench, "Perbaikan kamar", "Dukungan perbaikan kamar selama masa tinggal."],
+  [["keamanan"], ShieldCheck, "Keamanan", "Lingkungan kos yang tertib dan terjaga."],
+  [["cctv"], Cctv, "CCTV", "Pemantauan kamera di area bersama."],
+  [["kamar mandi"], Bath, "Kamar mandi", "Kamar mandi di luar kamar yang rutin dirawat."],
+  [["dapur"], Utensils, "Dapur", "Dapur bersama yang dapat digunakan penghuni."],
+  [["jemuran"], Sun, "Tempat jemuran", "Area jemuran pakaian khusus penghuni."],
+  [["parkir"], CircleParking, "Parkir", "Area parkir kendaraan di lingkungan kos."],
+  [["listrik"], Zap, "Listrik", "Instalasi listrik tersedia pada setiap unit kamar."],
+  [["wi-fi", "wifi"], Wifi, "Wi-Fi", "Akses jaringan Wi-Fi di lingkungan kos."],
 ] as const;
 
 export default async function Home() {
   await initDb();
 
-  const p = await one("SELECT * FROM properties WHERE id=1 AND is_published=1");
-  const [t, countRow] = await Promise.all([
-    p
-      ? one("SELECT * FROM room_types WHERE property_id=1 ORDER BY id LIMIT 1")
-      : Promise.resolve(undefined),
-    one("SELECT count(*) n FROM rooms WHERE property_id=1"),
+  const [publishedProps, publishedTypes, countRow, dbPhotos] = await Promise.all([
+    all("SELECT * FROM properties WHERE is_published=1 ORDER BY id"),
+    all(
+      `SELECT t.*, p.name AS property_name, p.kind AS property_kind, p.segment AS property_segment
+       FROM room_types t
+       JOIN properties p ON p.id = t.property_id
+       WHERE p.is_published = 1
+       ORDER BY t.id`,
+    ),
+    one(
+      `SELECT count(*) n
+       FROM rooms r
+       JOIN properties p ON p.id = r.property_id
+       WHERE p.is_published = 1`,
+    ),
+    all(
+      `SELECT pp.id, pp.property_id, pp.category, pp.alt, p.name AS property_name
+       FROM property_photos pp
+       JOIN properties p ON p.id = pp.property_id
+       WHERE p.is_published = 1
+       ORDER BY CASE WHEN pp.category='depan' THEN 0 WHEN pp.category='kamar' THEN 1 ELSE 2 END, pp.id ASC`,
+    ),
   ]);
+
+  const primaryProp = publishedProps[0];
+  const featuredType = publishedTypes[0];
   const roomCount = Number(countRow?.n ?? 0);
-  const unit = unitLabel(String(t?.billing_unit || "tahunan"));
+  const unit = unitLabel(String(featuredType?.billing_unit || "tahunan"));
+  const primarySegment = String(primaryProp?.segment || "Kos Putra");
+  const primaryMapsUrl = safeHttpUrl(primaryProp?.maps_url);
+  const primaryWaUrl = whatsappHref(primaryProp?.contact_whatsapp);
+
+  const galleryItems: GalleryPhoto[] | undefined = dbPhotos.length
+    ? dbPhotos.map((ph) => ({
+        src: `/api/foto/${ph.property_id}?foto=${ph.id}`,
+        alt: String(ph.alt),
+        label: photoCategoryLabel(String(ph.category)).toUpperCase(),
+        name: String(ph.property_name),
+      }))
+    : undefined;
+
+  const featuredRoomPhoto = dbPhotos.find(
+    (ph) =>
+      Number(ph.property_id) === Number(featuredType?.property_id) &&
+      ph.category === "kamar",
+  ) || dbPhotos.find((ph) => Number(ph.property_id) === Number(featuredType?.property_id));
+
+  const featuredImgSrc = featuredRoomPhoto
+    ? `/api/foto/${featuredRoomPhoto.property_id}?foto=${featuredRoomPhoto.id}`
+    : "/images/kos-5462.webp";
+  const featuredImgAlt = String(
+    featuredRoomPhoto?.alt || "Interior kamar kos dengan tempat tidur dan lemari",
+  );
+
+  const combinedFacilities = publishedProps
+    .map((x) => String(x.facilities || ""))
+    .join(" ")
+    .toLowerCase();
 
   return (
     <>
       <section className="wrap hero">
         <div className="herocopy">
           <div className="eyebrow">
-            <span /> HUNIAN KOS TAHUNAN
+            <span /> HUNIAN {primarySegment.toUpperCase()}
           </div>
           <h1>
             Temukan ruang
@@ -52,8 +124,10 @@ export default async function Home() {
             untuk <em>pulang.</em>
           </h1>
           <p>
-            Hunian kosongan dengan fasilitas terawat dan biaya sewa yang jelas.
-            Pilih kamar yang sesuai untukmu.
+            {String(
+              primaryProp?.description ||
+                "Hunian kos putra di Medan Selayang dengan fasilitas terawat dan biaya sewa yang jelas.",
+            )}
           </p>
           <div className="searchtitle">
             <span />
@@ -61,17 +135,32 @@ export default async function Home() {
           </div>
           <SearchBar />
         </div>
-        <Gallery name={String(p?.name || "Hunian kos")} />
+        <Gallery
+          name={String(primaryProp?.name || "Muham Family Kost")}
+          items={galleryItems}
+        />
       </section>
       <section className="band">
         <div className="wrap metrics">
           {[
             [Layers3, roomCount + " kamar", "Total unit hunian"],
-            [Expand, "3 × 4 meter", "Luas ruang kamar"],
-            [KeyRound, "Kosongan", "Tipe kamar"],
+            [
+              Expand,
+              String(featuredType?.size_info || "3 × 4 meter")
+                .split(",")[0]
+                .trim(),
+              "Luas ruang kamar",
+            ],
+            [
+              KeyRound,
+              publishedProps.length > 1
+                ? publishedProps.length + " properti"
+                : primarySegment,
+              publishedProps.length > 1 ? "Properti aktif" : "Kategori hunian",
+            ],
             [
               Banknote,
-              t ? money(t.price) : "Lihat katalog",
+              featuredType ? money(featuredType.price) : "Lihat katalog",
               "Tarif per " + unit,
             ],
           ].map(([I, title, desc]) => {
@@ -99,29 +188,54 @@ export default async function Home() {
             Lihat katalog <ArrowUpRight size={16} />
           </Link>
         </div>
-        {t && p ? (
-          <div className="feature">
-            <Image
-              src="/images/kos-5462.webp"
-              width={1000}
-              height={667}
-              alt="Interior kamar kos dengan tempat tidur dan lemari"
-            />
-            <div>
-              <div className="eyebrow">
-                <span />
-                {p.kind}
+        {featuredType && primaryProp ? (
+          <>
+            <div className="feature">
+              <Image
+                src={featuredImgSrc}
+                width={1000}
+                height={667}
+                alt={featuredImgAlt}
+                unoptimized={featuredImgSrc.startsWith("/api/")}
+              />
+              <div>
+                <div className="eyebrow">
+                  <span />
+                  {String(featuredType.property_segment || primarySegment)} ·{" "}
+                  {featuredType.property_name}
+                </div>
+                <h3>{featuredType.name}</h3>
+                <p>{featuredType.size_info}. Atur ruang sesuai kebutuhanmu.</p>
+                {primaryProp.address && <p>{primaryProp.address}</p>}
+                <strong>
+                  {money(featuredType.price)} / {unit}
+                </strong>
+                <Link className="btn" href={"/kamar?tipe=" + featuredType.id}>
+                  Lihat kamar <ArrowRight size={16} />
+                </Link>
               </div>
-              <h3>{t.name}</h3>
-              <p>{t.size_info}. Atur ruang sesuai kebutuhanmu.</p>
-              <strong>
-                {money(t.price)} / {unit}
-              </strong>
-              <Link className="btn" href="/kamar">
-                Lihat kamar <ArrowRight size={16} />
-              </Link>
             </div>
-          </div>
+            {publishedTypes.length > 1 && (
+              <div className="tiles">
+                {publishedTypes.slice(1).map((rt) => (
+                  <article key={String(rt.id)}>
+                    <small>
+                      {String(rt.property_segment || "Kos")} ·{" "}
+                      {rt.property_name}
+                    </small>
+                    <h3>{rt.name}</h3>
+                    <p>
+                      {rt.size_info} · {money(rt.price)} /{" "}
+                      {unitLabel(String(rt.billing_unit))}
+                    </p>
+                    <Link href={"/kamar?tipe=" + rt.id}>
+                      Pilih kamar <ArrowRight size={14} />
+                    </Link>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
         ) : (
           <p>Katalog sedang diperbarui.</p>
         )}
@@ -131,17 +245,13 @@ export default async function Home() {
           <span />
           FASILITAS KOS
         </div>
-        <h2>Termasuk dalam sewa</h2>
+        <h2>Fasilitas dalam kamar &amp; umum</h2>
         <div className="tiles">
           {facilities
-            .filter(
-              ([, name]) =>
-                p &&
-                String(p.facilities)
-                  .toLowerCase()
-                  .includes(name.split(" ")[0].toLowerCase()),
+            .filter(([keys]) =>
+              keys.some((k) => combinedFacilities.includes(k)),
             )
-            .map(([Icon, name, desc]) => (
+            .map(([, Icon, name, desc]) => (
               <article key={name}>
                 <Icon />
                 <h3>{name}</h3>
@@ -156,28 +266,67 @@ export default async function Home() {
           PANDUAN PENGHUNI
         </div>
         <h2>Sebelum memesan</h2>
-        {[
-          [
-            "Bagaimana cara memesan kamar?",
-            "Pilih tanggal dan durasi, masuk ke akun Anda, lalu konfirmasi kamar dan total sewa.",
-          ],
-          [
-            "Bagaimana cara membayar?",
-            "Periksa instruksi pengelola pada pesanan, transfer sesuai total, lalu unggah bukti untuk diverifikasi.",
-          ],
-          [
-            "Apakah listrik termasuk?",
-            "Ketentuan listrik belum tercatat. Konfirmasikan kepada pengelola sebelum memesan.",
-          ],
-        ].map(([q, a]) => (
-          <details key={q}>
-            <summary>
-              {q}
-              <ArrowDownRight size={18} />
-            </summary>
-            <p>{a}</p>
-          </details>
-        ))}
+        <details>
+          <summary>
+            Bagaimana cara memesan kamar?
+            <ArrowDownRight size={18} />
+          </summary>
+          <p>
+            Pilih tanggal mulai dan durasi sewa, masuk ke akun Anda, lalu
+            konfirmasi nomor kamar dan total pembayaran.
+          </p>
+        </details>
+        <details>
+          <summary>
+            Bagaimana ketentuan dan prosedur pembayaran?
+            <ArrowDownRight size={18} />
+          </summary>
+          <p>
+            {String(
+              primaryProp?.payment_terms ||
+                "Wajib pembayaran penuh 100% melalui transfer rekening resmi sebelum batas waktu 24 jam.",
+            )}{" "}
+            {primaryProp?.bank_info
+              ? `Rekening resmi: ${String(primaryProp.bank_info)}.`
+              : ""}{" "}
+            Setelah transfer, unggah bukti pembayaran di Area Akun untuk
+            diverifikasi pengelola.
+          </p>
+        </details>
+        <details>
+          <summary>
+            Di mana lokasi kos dan bagaimana menghubungi pengelola?
+            <ArrowDownRight size={18} />
+          </summary>
+          <p>
+            {primaryProp?.address ? `Alamat: ${String(primaryProp.address)}. ` : ""}
+            {primaryProp?.contact_whatsapp
+              ? `Kontak WhatsApp pengelola: ${String(primaryProp.contact_whatsapp)}.`
+              : ""}
+          </p>
+          {(primaryMapsUrl || primaryWaUrl) && (
+            <p className="links">
+              {primaryMapsUrl && (
+                <a
+                  href={primaryMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Buka lokasi Google Maps <ArrowUpRight size={14} />
+                </a>
+              )}
+              {primaryWaUrl && (
+                <a
+                  href={primaryWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Hubungi via WhatsApp <ArrowUpRight size={14} />
+                </a>
+              )}
+            </p>
+          )}
+        </details>
       </section>
     </>
   );

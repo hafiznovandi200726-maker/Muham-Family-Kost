@@ -2,7 +2,6 @@ import "@fontsource-variable/dm-sans";
 import "./globals.css";
 import type { Metadata } from "next";
 import { Header, Footer } from "@/components/frame";
-import Chat from "@/components/chat";
 import { user } from "@/lib/db";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -34,7 +33,6 @@ export default async function Layout({
         <Header name={String(u?.name || "")} />
         <main id="utama">{children}</main>
         <Footer />
-        <Chat />
       </body>
     </html>
   );

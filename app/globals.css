@@ -283,9 +283,17 @@ h1 {
   overflow: hidden;
   border-radius: var(--large);
   background: var(--mint);
+  touch-action: pan-y;
+  user-select: none;
 }
 .heroimg > img {
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--ease);
+  pointer-events: none;
+}
+.heroimg > img.active {
+  opacity: 1;
 }
 .heroimg:after {
   content: "";
@@ -299,7 +307,7 @@ h1 {
 }
 .heroimg figcaption {
   position: absolute;
-  z-index: 1;
+  z-index: 2;
   bottom: 24px;
   left: 24px;
   right: 24px;
@@ -308,7 +316,11 @@ h1 {
   gap: 12px;
   color: var(--surface);
 }
+.heroimg figcaption > div:not(.gallery-controls) {
+  min-width: 0;
+}
 .picicon {
+  flex-shrink: 0;
   border: 1px solid color-mix(in srgb, var(--surface) 50%, transparent);
   border-radius: var(--control);
   padding: 9px;
@@ -319,6 +331,7 @@ h1 {
 }
 .heroimg strong {
   font-size: 20px;
+  overflow-wrap: anywhere;
 }
 .heroimg small,
 .imgindex {
@@ -329,6 +342,9 @@ h1 {
   margin-left: auto;
 }
 .gallery-controls {
+  position: relative;
+  z-index: 3;
+  flex-shrink: 0;
   margin-left: auto;
   display: flex;
   align-items: center;
@@ -779,7 +795,12 @@ footer .brand {
   }
   .heroimg figcaption {
     left: 16px;
+    right: 16px;
     bottom: 16px;
+    gap: 10px;
+  }
+  .heroimg strong {
+    font-size: 16px;
   }
   .filters > * {
     max-width: 100%;

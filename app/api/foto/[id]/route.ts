@@ -7,7 +7,7 @@ type PhotoRow = {
 };
 
 export async function GET(
-  _: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
@@ -18,14 +18,27 @@ export async function GET(
       return new Response(null, { status: 404 });
     }
 
-    const p = await one<PhotoRow>(
-      `SELECT pp.content, pp.mime, pp.url
-       FROM property_photos pp
-       JOIN properties pr ON pr.id = pp.property_id
-       WHERE pr.is_published = 1 AND pr.id = ?
-       LIMIT 1`,
-      pid,
-    );
+    const fotoParam = Number(new URL(req.url).searchParams.get("foto"));
+    const p =
+      Number.isInteger(fotoParam) && fotoParam > 0
+        ? await one<PhotoRow>(
+            `SELECT pp.content, pp.mime, pp.url
+             FROM property_photos pp
+             JOIN properties pr ON pr.id = pp.property_id
+             WHERE pr.is_published = 1 AND pr.id = ? AND pp.id = ?
+             LIMIT 1`,
+            pid,
+            fotoParam,
+          )
+        : await one<PhotoRow>(
+            `SELECT pp.content, pp.mime, pp.url
+             FROM property_photos pp
+             JOIN properties pr ON pr.id = pp.property_id
+             WHERE pr.is_published = 1 AND pr.id = ?
+             ORDER BY CASE WHEN pp.category = 'kamar' THEN 0 ELSE 1 END, pp.id ASC
+             LIMIT 1`,
+            pid,
+          );
 
     if (!p) return new Response(null, { status: 404 });
 
